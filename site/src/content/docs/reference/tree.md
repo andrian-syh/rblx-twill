@@ -5,16 +5,10 @@ description: Instances described as data and built in one pass
 
 ```luau
 local Tree = require("@game/ReplicatedStorage/Twill").Tree
-
 local root, refs = Tree.Build({
-	ClassName = "Frame",
-	Name = "HUD",
-	Children = {
-		{ ClassName = "TextLabel", Ref = "Title", Text = "Hello" },
-	},
+	ClassName = "Frame", Name = "HUD",
+	Children = { { ClassName = "TextLabel", Ref = "Title", Text = "Hello" } },
 }, playerGui)
-
-refs.Title.Text = "Ready"
 ```
 
 ## Specs
@@ -61,6 +55,25 @@ changes made afterwards.
 Events are connected before the children exist. That suits interaction handlers,
 which run long after the build. A handler that could fire immediately cannot
 assume the rest of the tree is there.
+
+## Connections
+
+`Events` connections last until the tree is destroyed. That is enough for UI
+parented to a `PlayerGui`, since Roblox removes it with the player.
+
+For anything longer lived, or anything parented into the world, pass a
+[`Scope`](/reference/scope/) bag as the owner. Closing the bag destroys the tree
+and disconnects its events:
+
+```luau
+local root = Tree.Build(spec, workspace, bag)
+```
+
+## What this is not
+
+`Tree` builds instances once. It does not re-render them when state moves, and
+it holds no view state. Follow a value by subscribing to it and writing through
+a `Ref`, or bring a UI library when reconciliation is wanted.
 
 ## API
 
@@ -131,22 +144,3 @@ end)
 
 Refs are collected from the whole tree, so a nested label is reached without a
 chain of `FindFirstChild` calls.
-
-## Connections
-
-`Events` connections last until the tree is destroyed. That is enough for UI
-parented to a `PlayerGui`, since Roblox removes it with the player.
-
-For anything longer lived, or anything parented into the world, pass a
-[`Scope`](/reference/scope/) bag as the owner. Closing the bag destroys the tree
-and disconnects its events:
-
-```luau
-local root = Tree.Build(spec, workspace, bag)
-```
-
-## What this is not
-
-`Tree` builds instances once. It does not re-render them when state moves, and
-it holds no view state. Follow a value by subscribing to it and writing through
-a `Ref`, or bring a UI library when reconciliation is wanted.

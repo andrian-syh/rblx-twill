@@ -4,11 +4,10 @@ description: Weighted draws, and the odds behind them
 ---
 
 ```luau
-local pool = Twill.Chance.new()
+local pool = require("@game/ReplicatedStorage/Twill").Chance.new()
 
 pool:AddItem("common", 100)
 pool:AddItem("legendary", 1, 2)
-
 local prize = pool:Next(playerLuck)
 ```
 
@@ -65,7 +64,7 @@ Anything sold that improves those odds has to state its effect in numbers too,
 which is what reading the same pool at two luck factors gives you.
 
 Read the [paid random items policy][policy] rather than relying on this
-paragraph, since the wording is Roblox's and it changes.
+paragraph, because the wording is Roblox's and it changes.
 
 [policy]: https://create.roblox.com/docs/production/monetization/paid-random-items
 
@@ -92,11 +91,50 @@ announce(round:Reveal())
 ```
 
 See [Run a draw a player can audit](/guides/provably-fair-draws/) for the full
-flow. Replaying requires the draws to be taken in the same order, and the
-entries to be added in the same order: a pool weighs its entries in the order
-they were added, so a replayed round lands on the same entry on any server.
+flow. Replaying requires taking draws and adding entries in the same order. A
+pool weighs its entries in insertion order, so a replayed round lands on the
+same entry on any server.
+
+## What this does not do
+
+No pity, and no guarantee after so many draws. That needs a counter per player
+that survives a session, which is [`Data`](/reference/data/)'s job rather than
+this module's. It is a handful of lines where the draw happens:
+
+```luau
+data.SinceLegendary += 1
+
+if data.SinceLegendary >= 90 then
+	data.SinceLegendary = 0
+	return "legendary"
+end
+
+return pool:Next(playerLuck)
+```
+
+No multi-draw. Ten pulls is a loop. Drawing without replacement is `RemoveItem`
+inside one.
+
+No weighting of its own for `Random.Pick`. That draws evenly by design; this
+module is the weighted counterpart.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Chance.new` | Server, Client | `Pool<T>` | Creates an empty weighted pool. |
+| `Pool:AddItem` | Server, Client | none | Adds or updates an entry and exponent. |
+| `Pool:RemoveItem` | Server, Client | none | Removes an entry if present. |
+| `Pool:Contains` | Server, Client | `boolean` | Reports whether an entry is in the pool. |
+| `Pool:Clear` | Server, Client | none | Removes all entries from the pool. |
+| `Pool:IsEmpty` | Server, Client | `boolean` | Reports whether the pool has no entries. |
+| `Pool:GetWeight` | Server, Client | `number?` | Returns one entry's effective weight. |
+| `Pool:GetWeights` | Server, Client | `{ [T]: number }` | Returns all effective weights at luck. |
+| `Pool:GetTotalWeight` | Server, Client | `number` | Returns sum of all effective weights. |
+| `Pool:GetProbability` | Server, Client | `number?` | Returns one entry's draw probability. |
+| `Pool:GetProbabilities` | Server, Client | `{ [T]: number }` | Returns all draw probabilities at luck. |
+| `Pool:Next` | Server, Client | `T?` | Draws one entry weighted by luck. |
+| `tostring(pool)` | Server, Client | `string` | Formats entry count and base weight. |
 
 ### `Chance.new`
 
@@ -316,25 +354,8 @@ Chance<3 entries, 111 weight>
 
 The weight shown is the unaided total, before any luck is applied.
 
-## What this does not do
+## Limits
 
-No pity, and no guarantee after so many draws. That needs a counter per player
-that survives a session, which is [`Data`](/reference/data/)'s job rather than
-this module's. It is a handful of lines where the draw happens:
-
-```luau
-data.SinceLegendary += 1
-
-if data.SinceLegendary >= 90 then
-	data.SinceLegendary = 0
-	return "legendary"
-end
-
-return pool:Next(playerLuck)
-```
-
-No multi-draw. Ten pulls is a loop. Drawing without replacement is `RemoveItem`
-inside one.
-
-No weighting of its own for `Random.Pick`. That draws evenly by design; this
-module is the weighted counterpart.
+| Limit | Value |
+| :--- | ---: |
+| Minimum `luckFactor` | Above `-1` |

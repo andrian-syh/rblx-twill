@@ -3,8 +3,8 @@ title: Use Weave with a sync tool
 description: Map the Weave folders to files on disk with Rojo, Argon, Azul, or Script Sync, or work in Studio alone
 ---
 
-Weave is designed to work with any tool that mirrors scripts between Studio and
-a folder on disk, and with no tool. This page gives the mapping for each.
+Weave works with any tool that mirrors scripts between Studio and disk, or with
+Studio alone. Each section below maps the code folders for one setup.
 
 It applies once the project has the [folder map](/architecture/folder-map/). If
 you work in Studio only, read [Studio only](#studio-only) and skip the rest.

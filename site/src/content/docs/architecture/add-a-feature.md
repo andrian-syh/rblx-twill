@@ -3,28 +3,38 @@ title: Add a feature
 description: Build one feature in a Weave project, from the state it owns to a two-client playtest
 ---
 
-This guide builds a Shop feature: a player
-walks up to a counter, triggers a prompt, and buys an item with coins. Follow
-the same eight steps for any feature.
+Follow these eight steps to build a Shop feature where a player triggers a
+proximity prompt to buy an item with coins. The project needs the
+[folder map](/architecture/folder-map/)
+and Twill installed first.
 
-It applies to a project that already has the [folder map](/architecture/folder-map/)
-and Twill installed.
+| Step | Action | File or location |
+| :--- | :--- | :--- |
+| 1 | Assign state owners | Design decision (no file) |
+| 2 | Declare client requests | `ReplicatedStorage/Shared/Remotes/Shop` |
+| 3 | Define public catalogue items | `ReplicatedStorage/Shared/ShopCatalog` |
+| 4 | Add saved fields and wire `Main` | `Modules/PlayerData`, `ServerScriptService/Main` |
+| 5 | Write the coin owner service | `ServerScriptService/Services/CoinService` |
+| 6 | Write pricing and shop service | `Modules/Shop/Pricing`, `Services/ShopService` |
+| 7 | Write shop view and controller | `Client/Modules/Shop/ShopView`, `Controllers/ShopController` |
+| 8 | Tag world prompt, check, playtest | `Workspace`, `README`, local two-player server |
 
 ## 1. Name the state and its owner
 
-Write down what the feature saves, and which entry writes it.
+Assign every saved field to one writer entry before writing code. Any other
+feature calls that owner instead of mutating data directly, keeping
+[R6](/architecture/rules/#r6-one-owner-writes-each-piece-of-saved-state).
 
 | Field | Owner | Why |
 | :--- | :--- | :--- |
-| `Coins` | `CoinService` | Other features spend coins too, so coins have their own owner. |
+| `Coins` | `CoinService` | Other features spend coins too, so coins need one owner. |
 | `Items` | `ShopService` | Only the shop grants items. |
-
-If a field already has an owner, the feature calls that owner and does not write
-the field. That is [R6](/architecture/rules/#r6-one-owner-writes-each-piece-of-saved-state).
 
 ## 2. Declare what a client may ask
 
-One module per feature, in `Shared/Remotes`. Use the narrowest type that fits.
+Create one remote module per feature under `Shared/Remotes` using the narrowest
+types that fit. The client sends an item id and receives a status boolean plus a
+message, never supplying a price.
 
 ```luau title="ReplicatedStorage/Shared/Remotes/Shop"
 --[[
@@ -38,11 +48,10 @@ return {
 }
 ```
 
-The client sends an item id of at most 32 characters. The server answers with a
-boolean and a message of at most 64. The client names what it wants and nothing
-about the price.
-
 ## 3. Add the public definitions
+
+Store non-secret item data in `Shared/ShopCatalog` so both server and client
+can read item ids and base prices. Adding an item later edits only this table.
 
 ```luau title="ReplicatedStorage/Shared/ShopCatalog"
 --[[
@@ -55,9 +64,11 @@ return {
 }
 ```
 
-Adding an item to the game is one line here, and no script changes.
-
 ## 4. Add the saved fields
+
+Declare the saved player template and replicated fields in
+`ServerScriptService/Modules/PlayerData`. `Replicate` lists the fields sent to
+the owning player's client.
 
 ```luau title="ServerScriptService/Modules/PlayerData"
 --[[
@@ -77,8 +88,8 @@ return {
 }
 ```
 
-`Replicate` lists the fields a player's own client receives. `Main` passes this
-table to `Data.Configure`, in place of the table the quick start wrote inline:
+Pass `PlayerData` into `Twill.Data.Configure` inside `Main`. Once wired, `Main`
+needs no edits for later features.
 
 ```luau title="ServerScriptService/Main"
 -- // VARIABLES // --
@@ -98,6 +109,9 @@ Twill.Lifecycle.Start(ServerScriptService.Services)
 ```
 
 ## 5. Write the owner of the coins
+
+Put all coin deductions behind `CoinService.Spend`. It rejects negative,
+fractional, or `NaN` amounts so callers can never turn a purchase into a grant.
 
 ```luau title="ServerScriptService/Services/CoinService"
 -- // VARIABLES // --
@@ -135,14 +149,16 @@ end
 return CoinService
 ```
 
-`Spend` is the only function in the project that lowers `Coins`. It refuses an
-amount that is negative, fractional, or not a number, so no caller can turn a
-purchase into a grant.
-
 ## 6. Write the shop
 
-The price rule is private to the server. A client that could read it could
-compute the cheapest order to buy in, so it lives under `Modules`.
+Keep server-only pricing logic under `ServerScriptService/Modules/Shop`, then
+wire request handling in `ShopService`. Clients cannot read `Modules`, so
+pricing rules stay private.
+
+### Private pricing module
+
+`Pricing.Quote` takes plain values and returns a number without touching any
+service, making it easy to unit test.
 
 ```luau title="ServerScriptService/Modules/Shop/Pricing"
 -- // VARIABLES // --
@@ -178,8 +194,11 @@ end
 return Pricing
 ```
 
-`Pricing.Quote` takes plain values and returns a number. It calls no service, so
-it can be tested with a table and an assertion.
+### Shop service entry
+
+`ShopService` validates the item, player readiness, and inventory capacity
+before charging coins, fetching `CoinService` in `Start` to follow
+[R5](/architecture/rules/#r5-entries-never-require-each-other).
 
 ```luau title="ServerScriptService/Services/ShopService"
 -- // VARIABLES // --
@@ -265,15 +284,14 @@ end
 return ShopService
 ```
 
-What the entry shows:
-
-- `CoinService` is fetched in `Start`, with its type declared above. That is
-  [R5](/architecture/rules/#r5-entries-never-require-each-other).
-- The handler checks the item, the session, and the room before it spends.
-  Nothing yields between `Spend` and the insert, so the two stay together.
-- `Rate` and `Schema` refuse a flood and an empty id before the handler runs.
+Nothing yields between `CoinService.Spend` and `table.insert`, and `Rate` plus
+`Schema` block floods and empty ids before `onBuy` runs.
 
 ## 7. Write the controller
+
+Split display formatting into `Client/Modules/Shop/ShopView` and handle world
+prompts in `ShopController`. The controller shows server-replicated coins and
+sends requests without deciding outcomes.
 
 ```luau title="ReplicatedStorage/Client/Modules/Shop/ShopView"
 -- // VARIABLES // --
@@ -365,24 +383,19 @@ end
 return ShopController
 ```
 
-The controller decides nothing. It shows the coins the server publishes and
-sends the id written on the prompt. A player who edits that id sends an id the
-server looks up for itself.
-
-The connection to `Triggered` goes into the bag `Watch.Tagged` supplies, so it
-ends when the prompt leaves the game or loses its tag.
+Each `Triggered` connection enters the bag supplied by `Watch.Tagged`, so it
+cleans up when the prompt leaves or loses its tag.
 
 ## 8. Bind the world, check, and play
 
 1. Add a `ProximityPrompt` to a part in `Workspace`.
-2. Give the prompt the tag `ShopPrompt` and a string attribute `ItemId` with the
-   value `Potion`.
-3. Add the tag and the attribute to the world contract in `README`.
-4. Run the [check](/architecture/check-a-project/). It reports no findings.
+2. Tag it `ShopPrompt` and add a string attribute `ItemId` set to `Potion`.
+3. Record `ShopPrompt` and `ItemId` under `WORLD CONTRACT` in `README`.
+4. Run the [check](/architecture/check-a-project/) and confirm zero findings.
 5. In the **Test** tab, start a local server with two players.
 
-Each client prints its own coins, then the answer when its player triggers the
-prompt:
+Each client prints its own coins and server responses when its player triggers
+the prompt:
 
 ```text
 Coins: 100
@@ -392,11 +405,12 @@ bought Potion for 11
 Coins: 79
 ```
 
-The second potion costs more because `Pricing` counts the copies held. One
-player buying does not change what the other player sees.
+The second potion costs `11` because `Pricing` counts copies held, and one
+player's purchase leaves the other player's state unchanged.
 
-## What was not edited
+## What stays untouched
 
-`Client`, and every file of every other feature. `Main` changed once, to read
-the data shape from `PlayerData`, and stays as it is for every later feature.
-`PlayerData` is the one shared file a feature with saved state adds lines to.
+- `StarterPlayerScripts/Client` needs no edits when adding features.
+- `ServerScriptService/Main` changes once to read `PlayerData`, then stays
+  fixed.
+- No files belonging to any other feature were edited.

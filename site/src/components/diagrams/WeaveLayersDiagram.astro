@@ -1,0 +1,42 @@
+---
+import Diagram from '../Diagram.astro';
+---
+
+<Diagram
+	label="Weave five-layer downward dependency architecture"
+	caption="Higher layers depend downward only; feature entries in L3 communicate inside one side without crossing back upward to L4."
+>
+	<svg viewBox="0 0 760 250" width="100%" role="img" aria-label="Weave five dependency layers diagram">
+		<defs>
+			<marker id="arr-wv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+				<path d="M 0 1 L 10 5 L 0 9 z" class="diag-arrowhead" />
+			</marker>
+		</defs>
+
+		<rect x="40" y="16" width="600" height="36" rx="5" class="diag-box-accent" />
+		<text x="58" y="39" class="diag-title">L4 Composition Roots</text>
+		<text x="275" y="39" class="diag-mono">ServerScriptService/Main, StarterPlayerScripts/Client</text>
+
+		<rect x="40" y="62" width="600" height="36" rx="5" class="diag-box-ok" />
+		<text x="58" y="85" class="diag-title">L3 Features</text>
+		<text x="275" y="85" class="diag-mono">Services, Controllers, Private Modules</text>
+
+		<rect x="40" y="108" width="600" height="36" rx="5" class="diag-box" />
+		<text x="58" y="131" class="diag-title">L2 Shared Kernel</text>
+		<text x="275" y="131" class="diag-mono">ReplicatedStorage/Shared (Remotes, Catalogs, Pure Math)</text>
+
+		<rect x="40" y="154" width="600" height="36" rx="5" class="diag-box" />
+		<text x="58" y="177" class="diag-title">L1 Foundation</text>
+		<text x="275" y="177" class="diag-mono">Twill (Server &amp; Replicated) + Packages</text>
+
+		<rect x="40" y="200" width="600" height="36" rx="5" class="diag-panel" />
+		<text x="58" y="223" class="diag-title">L0 Platform</text>
+		<text x="275" y="223" class="diag-mono">Roblox Engine Services &amp; DataModel Instances</text>
+
+		<!-- Downward dependency spine on right -->
+		<line x1="685" y1="30" x2="685" y2="220" class="diag-line" marker-end="url(#arr-wv)" />
+		<text x="698" y="116" class="diag-sub">Depends</text>
+		<text x="698" y="134" class="diag-sub">downward</text>
+		<text x="698" y="152" class="diag-sub">only</text>
+	</svg>
+</Diagram>

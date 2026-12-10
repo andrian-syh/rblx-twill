@@ -730,3 +730,129 @@ starlight-toc a:hover:not([aria-current='true']) {
 	background-color: var(--sl-color-gray-6);
 }
 
+/* ==========================================================================
+   8. ARCHITECTURE DIAGRAMS (Dark & Light WCAG AA Contrast)
+   ========================================================================== */
+:root,
+:root[data-theme='dark'] {
+	--diag-accent: #ee6018;
+	--diag-ok: #a0ca92;
+	--diag-panel-fill: #171514;
+	--diag-box-fill: #1d1a18;
+	--diag-stroke: #4d4947;
+}
+
+:root[data-theme='light'] {
+	--diag-accent: #c2410c;
+	--diag-ok: #15803d;
+	--diag-panel-fill: #f5f5f5;
+	--diag-box-fill: #ffffff;
+	--diag-stroke: #a3a3a3;
+}
+
+.twill-diagram {
+	margin: 1.5rem 0;
+	border: 1px solid var(--sl-color-hairline);
+	border-radius: var(--radius-cards);
+	background-color: var(--diag-panel-fill);
+	padding: 1rem;
+}
+
+.twill-diagram-canvas {
+	width: 100%;
+	overflow-x: auto;
+}
+
+.twill-diagram svg {
+	display: block;
+	width: 100%;
+	min-width: 620px;
+	height: auto;
+}
+
+.twill-diagram figcaption {
+	margin-top: 0.75rem;
+	font-size: 0.85rem;
+	color: var(--sl-color-gray-2);
+	line-height: 1.45;
+}
+
+.twill-diagram .diag-panel {
+	fill: var(--sl-color-bg);
+	stroke: var(--diag-stroke);
+	stroke-width: 1.2;
+}
+
+.twill-diagram .diag-panel-ok {
+	fill: var(--sl-color-bg);
+	stroke: var(--diag-ok);
+	stroke-width: 1.5;
+}
+
+.twill-diagram .diag-box {
+	fill: var(--diag-box-fill);
+	stroke: var(--diag-stroke);
+	stroke-width: 1.2;
+}
+
+.twill-diagram .diag-box-accent {
+	fill: var(--diag-box-fill);
+	stroke: var(--diag-accent);
+	stroke-width: 1.5;
+}
+
+.twill-diagram .diag-box-ok {
+	fill: var(--diag-box-fill);
+	stroke: var(--diag-ok);
+	stroke-width: 1.5;
+}
+
+.twill-diagram .diag-head {
+	font-family: var(--sl-font);
+	font-size: 13.5px;
+	font-weight: 600;
+	fill: var(--sl-color-text);
+}
+
+.twill-diagram .diag-title {
+	font-family: var(--sl-font);
+	font-size: 12.5px;
+	font-weight: 600;
+	fill: var(--sl-color-text);
+}
+
+.twill-diagram .diag-sub {
+	font-family: var(--sl-font);
+	font-size: 11.5px;
+	fill: var(--sl-color-gray-2);
+}
+
+.twill-diagram .diag-mono {
+	font-family: var(--sl-font-mono);
+	font-size: 11px;
+	fill: var(--sl-color-text);
+}
+
+.twill-diagram .diag-line {
+	stroke: var(--sl-color-gray-2);
+	stroke-width: 1.5;
+	fill: none;
+}
+
+.twill-diagram .diag-line-ok {
+	stroke: var(--diag-ok);
+	stroke-width: 1.6;
+	fill: none;
+}
+
+.twill-diagram .diag-line-accent {
+	stroke: var(--diag-accent);
+	stroke-width: 1.6;
+	fill: none;
+}
+
+.twill-diagram .diag-arrowhead {
+	fill: var(--sl-color-gray-2);
+}
+
+

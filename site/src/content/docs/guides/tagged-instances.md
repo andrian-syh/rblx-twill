@@ -3,133 +3,147 @@ title: Bind behaviour to tagged instances
 description: Attach code to instances by tag, so moving or renaming a folder cannot break it
 ---
 
-A killbrick needs code. So does every door, every checkpoint, every vendor. The
-usual way to find them is to walk a folder, which quietly makes your folder
-structure part of your game logic. Rename `Workspace.Map.Hazards` and something
-stops working, in a place nowhere near the rename.
+Use [`Watch`](/reference/watch/) to bind server or client behaviour to world
+instances such as killbricks, doors, and vendors by `CollectionService` tag.
+Because behaviour binds to the tag rather than a folder path, moving or renaming
+a folder in `Workspace` cannot break your code.
 
-Tags remove that coupling. [`Watch`](/reference/watch/) follows a set of tagged
-instances as it changes and hands each one its own cleanup bag, so behaviour
-binds to *what a thing is* rather than to where somebody filed it.
+## Before you start
 
-## Follow a tag
+- Read [Write a service](/core-guides/services/) to see where `Start` and
+  `OnPlayerReady` run.
+- Read [Clean up connections and instances](/core-guides/cleanup-and-lifetimes/)
+  to see how cleanup bags close.
+- Keep the [`Watch`](/reference/watch/) reference open for all three watch
+  helpers.
 
-```luau
-function HazardService.Start()
-	Twill.Watch.Tagged("Killbrick", function(part, bag)
-		-- Runs once per tagged instance, including everything already tagged
-		-- before this line ran.
-		bag:Connect(part.Touched, function(hit)
-			local humanoid = hit.Parent and hit.Parent:FindFirstChildOfClass("Humanoid")
+## Why manual sweeps miss instances
 
-			if humanoid then
-				humanoid.Health = 0
-			end
-		end)
-	end)
-end
-```
+Sweeping a folder before connecting misses anything that arrives during the
+sweep. Connecting first without tracking what you saw fires twice for anything
+that arrives under Roblox's deferred signal behaviour.
 
-The second argument is a bag belonging to that instance. It closes the moment
-the instance loses the tag or leaves the game, so nothing bound to it has to be
-unbound by hand.
+`Watch` connects first, records each seen instance, and sweeps existing members
+second, so every member runs once. If a callback raises, `Watch` logs an error
+with its traceback and continues to the rest of the set.
 
-Add the tag in Studio's Tag Editor, or from code:
+:::caution[Bind world-wide tags in Start, not OnPlayerReady]
+Calling `Watch.Tagged` inside `OnPlayerReady` registers a fresh watcher for
+every player who joins. Ten players on the server means ten `Touched`
+connections on the same killbrick. Bind world-wide tags once in `Start`, and
+pass a player or round bag only when the behaviour belongs to that player or
+round.
+:::
 
-```luau
-CollectionService:AddTag(part, "Killbrick")
-```
+## Steps
 
-## Why not sweep the folder yourself
+1. **Tag the instances.**
 
-`Watch` guarantees one thing that is easy to get wrong:
+   Apply the tag in Studio's Tag Editor or from code:
 
-> connect first, then sweep what is already there, and never call twice
+   ```luau
+   local CollectionService = game:GetService("CollectionService")
 
-Sweeping first misses anything that arrives while the sweep runs. Connecting
-first without remembering what was seen calls twice for anything that arrives
-during it. Neither failure shows up in a quiet test place; both show up on a
-full server.
+   CollectionService:AddTag(part, "Killbrick")
+   ```
 
-Under deferred signal behaviour, which Server Authority always uses, events
-arrive later than the code that caused them, so that window is wide enough to
-hit rather than theoretical. Twill has already shipped that bug once, which is why
-the guarantee is written into the module rather than left to each caller.
+2. **Watch the tag in a service and bind cleanup to the instance bag.**
 
-## The three sets
+   `Watch.Tagged` passes each tagged instance and a per-instance bag. That bag
+   closes when the instance loses the tag or leaves the game, disconnecting
+   everything inside it.
 
-All three take the same callback and give the same guarantee.
+   ```luau title="ServerScriptService/Services/HazardService"
+   local Twill = require("@game/ServerScriptService/Twill")
 
-| Call | Follows |
-| --- | --- |
-| `Watch.Tagged(tag, onAdded, owner?)` | Everything carrying a tag. |
-| `Watch.Players(onAdded, owner?)` | Everyone on the server. |
-| `Watch.Children(parent, onAdded, owner?)` | Direct children of one instance. |
+   local HazardService = {}
 
-`Watch.Players` is for systems that are not services and therefore never receive
-`OnPlayerReady`. Inside a service, prefer the hook: it waits for the player's
-data, which `Watch.Players` does not.
+   function HazardService.Start()
+   	Twill.Watch.Tagged("Killbrick", function(part, bag)
+   		bag:Connect(part.Touched, function(hit)
+   			local model = hit.Parent
+   			local humanoid = model
+   				and model:FindFirstChildOfClass("Humanoid")
 
-## Configure per instance with attributes
+   			if humanoid then
+   				humanoid.Health = 0
+   			end
+   		end)
+   	end)
+   end
 
-Tags say what something is. Attributes say how that particular one behaves. The
-pair covers most of what a configuration folder used to do, and travels with the
-instance.
+   return HazardService
+   ```
 
-```luau
-Twill.Watch.Tagged("Vendor", function(vendor, bag)
-	-- Read once, with a sensible default when the builder did not set one.
-	local stock = vendor:GetAttribute("Stock") or "general"
+3. **Configure each instance with attributes.**
 
-	local prompt = Instance.new("ProximityPrompt")
-	prompt.ActionText = `Browse {stock}`
-	prompt.Parent = vendor
+   Tags state what an instance is; attributes state how that instance behaves.
+   Bind created instances and `GetAttributeChangedSignal` listeners to the same
+   `bag` so live edits apply and disappear with the tag.
 
-	-- Put it in the bag so the prompt goes when the vendor does.
-	bag:Add(prompt)
-	bag:Connect(prompt.Triggered, function(player)
-		openShop(player, stock)
-	end)
+   ```luau
+   Twill.Watch.Tagged("Vendor", function(vendor, bag)
+   	local stock = vendor:GetAttribute("Stock") or "general"
 
-	-- Follow the attribute if a live edit should take effect.
-	bag:Connect(vendor:GetAttributeChangedSignal("Stock"), function()
-		stock = vendor:GetAttribute("Stock") or "general"
-	end)
-end)
-```
+   	local prompt = Instance.new("ProximityPrompt")
+   	prompt.ActionText = `Browse {stock}`
+   	prompt.Parent = vendor
 
-## Who owns the binding
+   	bag:Add(prompt)
+   	bag:Connect(prompt.Triggered, function(player)
+   		openShop(player, stock)
+   	end)
 
-The binding itself is a thing that must be cleaned up, separately from the
-per-instance bags.
+   	bag:Connect(vendor:GetAttributeChangedSignal("Stock"), function()
+   		stock = vendor:GetAttribute("Stock") or "general"
+   		prompt.ActionText = `Browse {stock}`
+   	end)
+   end)
+   ```
 
-```luau
--- Belongs to the session. Correct for a system that runs for the whole game.
-Twill.Watch.Tagged("Killbrick", onKillbrick)
+4. **Pick the owner bag and the matching watch helper.**
 
--- Belongs to one player. Ends when they leave, and closes every bag it opened.
-function ArenaService.OnPlayerReady(player, data, bag)
-	Twill.Watch.Tagged("ArenaDoor", onDoor, bag)
-end
-```
+   Passing a bag as the final argument binds the watcher itself to that
+   lifetime. Omit the owner bag for server-wide systems so the watcher belongs
+   to [`Scope.Framework()`](/reference/scope/#scopeframework).
 
-Left out, the binding goes to `Scope.Framework()`, because nothing in Twill
-starts a connection nobody owns.
+   ```luau
+   -- Belongs to the session. Runs once for the whole server.
+   Twill.Watch.Tagged("Killbrick", onKillbrick)
 
-A tag binding set up inside `OnPlayerReady` runs its callback again for every
-player, so ten players means ten `Touched` connections on the same killbrick.
-Bind server-wide behaviour in `Start`, and use the player bag only for bindings
-that genuinely belong to one player.
+   -- Belongs to one player. Closes every bag it opened when they leave.
+   function ArenaService.OnPlayerReady(player, data, bag)
+   	Twill.Watch.Tagged("ArenaDoor", onDoor, bag)
+   end
+   ```
 
-## Untagging is the off switch
+   Use `Watch.Children` for direct children of one container and
+   `Watch.Players` in non-service modules that cannot use `OnPlayerReady`.
+   Inside a service, `OnPlayerReady` is the better fit because it waits for
+   player data.
 
-Because the bag closes when the tag goes, removing a tag disables that instance
-completely, with no bookkeeping of your own:
+   | Call | Follows |
+   | --- | --- |
+   | `Watch.Tagged(tag, onAdded, owner?)` | Everything carrying a tag |
+   | `Watch.Players(onAdded, owner?)` | Everyone on the server |
+   | `Watch.Children(parent, onAdded, owner?)` | Direct children of one instance |
 
-```luau
--- Every connection made for this part is released.
-CollectionService:RemoveTag(part, "Killbrick")
-```
+5. **Disable instances by removing the tag or destroying the binding.**
 
-That makes tags a reasonable way to disable hazards between rounds, or to hand a
-builder a switch they can flip without touching code.
+   Removing a tag closes that instance's bag without extra bookkeeping. Calling
+   `binding:Destroy()` ends the whole watcher and closes every bag it opened.
+
+   ```luau
+   -- Releases every connection and instance added for this part.
+   CollectionService:RemoveTag(part, "Killbrick")
+   ```
+
+## Verify it works
+
+1. Start a Studio playtest and verify an existing tagged `Killbrick` kills your
+   character on touch.
+2. In the server Command Bar, clone a second part, call
+   `CollectionService:AddTag(part, "Killbrick")`, and touch it to confirm new
+   arrivals bind automatically.
+3. Call `CollectionService:RemoveTag(part, "Killbrick")` and touch the part
+   again to confirm your character stays alive and Output stays clean.

@@ -3,60 +3,61 @@ title: Issue redeemable codes
 description: Hand out codes that prove their own contents, and make sure each one is spent once
 ---
 
-The obvious way to build a promo code is a DataStore of valid codes. It works,
-and it costs you a read on every attempt, including every attempt by someone
-typing rubbish into the box.
+Storing every promo code in a DataStore costs a read on every redemption
+attempt, including invalid guesses. [`Token`](/reference/token/) flips that
+model: each code carries its own signed payload, so validating a code touches no
+storage. You still store which codes a player has already redeemed, because a
+signature proves origin rather than prior use.
 
-[`Token`](/reference/token/) inverts that. A code carries its own payload and
-its own proof, so checking one touches no storage at all. What you still owe is
-a record of the codes that were spent, because a signature proves where a code
-came from, never whether it has been used.
+Prerequisites: [`Data`](/reference/data/) for recording spent codes per player
+and [`Net`](/reference/net/) for rate-limited redemption requests.
 
 ## Install the secret
 
-Once, during `Init`, from a module only the server can reach.
+Configure `Token` once during `Init` using a secret stored in a server-only
+module. The secret must be at least 32 characters long.
 
-```luau
+:::danger[Never generate the secret at boot]
+Run `Twill.Random.Id(64)` once in the Studio command bar and paste the result
+into a `ServerScriptService` module. Generating a secret at startup produces a
+different key on every server and restart, which invalidates all issued codes.
+:::
+
+```luau title="ServerScriptService/Main"
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Token.Configure({
 	Secret = require(ServerScriptService.Secrets).TokenSecret,
 })
 ```
 
-:::danger[Never generate the secret at boot]
-`Random.Id(64)` is the right way to make one, but run it once, by hand, and
-paste the result into a server-side module.
-
-A secret generated at startup differs on every server and after every restart,
-so a code issued on one machine is refused everywhere else, and every code ever
-issued dies at the next deploy.
-:::
-
 ## Issue a code
 
 ```luau
--- The audience is signed in, so a promo code cannot be replayed as an invite.
+local Twill = require("@game/ServerScriptService/Twill")
+
+-- Audience is signed in, so a "promo" token is rejected by "invite".
 local code = Twill.Token.Issue("promo", {
 	Grant = "starter_pack",
 	Coins = 500,
 }, 7 * 86400)
 ```
 
-The payload travels inside the code, which is what removes the lookup. Two
-consequences follow, and both matter:
+Two properties follow from keeping the payload inside the code:
 
-- **It is signed, not hidden.** Anyone holding the code can read what is in it.
-  Put in what a player may see, and nothing else.
-- **It goes through [`Compress`](/reference/compress/)**, which is lossy for
-  Roblox values. Carry an id and resolve it server-side rather than carrying a
-  `Color3` you need exactly.
+- **Signed, not encrypted.** Anyone holding the code can decode its payload.
+  Include only values safe for players to read.
+- **Compressed via [`Compress`](/reference/compress/).** Values like `Color3`
+  encode lossily, so store ids and resolve exact assets on the server.
 
-Leave the lifetime out for a code that never expires. Prefer giving one, because
-an unbounded code outlives every reason you had for issuing it.
+Omit the lifetime for codes that never expire, though giving an expiry keeps
+old campaigns bounded.
 
 ## Redeem it once
 
-This is the half `Token` deliberately does not do for you. Keep a list of spent
-codes in each player's data, so add it to the template first:
+Add a list of spent codes to your `Data.Configure` template first:
 
 ```luau
 Template = {
@@ -65,16 +66,24 @@ Template = {
 }
 ```
 
-```luau
+Check `reason` before trusting the payload, then verify and record the code in
+the player's profile:
+
+```luau title="ServerScriptService/Services/CodeService"
+local Twill = require("@game/ServerScriptService/Twill")
+
 local REDEEMED_FIELD = "RedeemedCodes"
 
 local function onRedeem(player: Player, code: string): (boolean, string)
 	local payload, reason = Twill.Token.Read("promo", code)
 
-	-- Read the reason, never the payload. The payload is only trustworthy
-	-- when there is no reason beside it.
+	-- Check reason first; payload is trustworthy only when reason is nil.
 	if reason then
-		return false, reason
+		if reason == "expired" then
+			return false, "that code has expired"
+		end
+
+		return false, "that is not a code"
 	end
 
 	local data = Twill.Data.Get(player)
@@ -84,8 +93,6 @@ local function onRedeem(player: Player, code: string): (boolean, string)
 
 	local redeemed = data[REDEEMED_FIELD]
 
-	-- The signature says the code is genuine. Only this record says it is
-	-- still unspent.
 	if table.find(redeemed, code) then
 		return false, "already redeemed"
 	end
@@ -95,15 +102,9 @@ local function onRedeem(player: Player, code: string): (boolean, string)
 
 	return true, "redeemed"
 end
-```
 
-Serve it with the usual screening, and be strict with the rate: a redemption
-endpoint is a guessing endpoint if you let it be.
-
-```luau
 Twill.Net.Handle(Remotes.Redeem, onRedeem, {
-	-- One attempt every four seconds. Guessing a signed code is infeasible,
-	-- but there is no reason to help.
+	-- One attempt every four seconds per player.
 	Rate = 0.25,
 	Schema = { { "string", 1, 400 } },
 	Reject = function()
@@ -114,26 +115,26 @@ Twill.Net.Handle(Remotes.Redeem, onRedeem, {
 
 ## What the reasons mean
 
-`Read` answers one of four, and telling them apart is worth doing because they
-call for different replies.
+`Token.Read` returns one of four reasons when a token is rejected:
 
-| Reason | Say to the player | What it usually means |
+| Reason | Say to the player | What it means |
 | --- | --- | --- |
-| `malformed` | "That is not a code." | A typo, or something pasted from the wrong place. |
-| `forged` | "That is not a code." | Someone edited a real code. Worth logging. |
-| `expired` | "That code has expired." | Genuine, and they may be annoyed. Be clear. |
-| `wrong audience` | "That is not a code." | A code from another feature. Worth logging. |
+| `malformed` | "That is not a code." | Typo or truncated string. |
+| `forged` | "That is not a code." | Signature mismatch; worth logging. |
+| `expired` | "That code has expired." | Genuine token past its deadline. |
+| `wrong audience` | "That is not a code." | Token minted for another feature. |
 
-`forged` and `wrong audience` mean somebody is experimenting. Answer them
-exactly as you answer `malformed`, and put the detail in your log rather than in
-the reply.
+Return the same message for `forged` and `wrong audience` as for `malformed`,
+and log those two on the server rather than telling the caller what failed.
 
 ## Per-player codes
 
-Signing the recipient into the payload gives a code that only one account can
-use, without any storage on your side.
+Include the recipient's `UserId` in the payload to lock a code to one account
+without storing a lookup table:
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 local code = Twill.Token.Issue("invite", {
 	For = player.UserId,
 	Grant = "founder_badge",
@@ -141,7 +142,6 @@ local code = Twill.Token.Issue("invite", {
 ```
 
 ```luau
--- Cheap, and it happens before the redemption record is even consulted.
 if payload.For ~= player.UserId then
 	return false, "that code is not yours"
 end
@@ -149,11 +149,16 @@ end
 
 ## When a DataStore is still the right answer
 
-Tokens win where codes are handed out in bulk and checked often. They lose where
-you need to revoke one, count redemptions, or change what a code grants after
-issuing it. A signed code cannot be recalled: once issued it is valid until it
-expires, and the only lever you have left is the secret, which invalidates every
-code at once.
+Tokens suit bulk codes checked frequently. A DataStore suits campaigns that need
+individual code revocation, global redemption caps, or live reward tuning. A
+signed token cannot be revoked without rotating the secret, which invalidates
+every active token at once.
 
-For a campaign that needs revocation or live tuning, keep the codes in
-[`Data`](/reference/data/) and accept the read.
+## Verify it works
+
+1. Start Play Solo and mint a test code from the server command bar with
+   `Twill.Token.Issue("promo", { Coins = 500 }, 60)`.
+2. Call your redeem remote with that code and confirm `data.Coins` increases by
+   `500` and the code appears in `data.RedeemedCodes`.
+3. Redeem the same code a second time to confirm `"already redeemed"`, then
+   change one character of the code to confirm `"that is not a code"`.

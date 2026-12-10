@@ -28,7 +28,7 @@ What matters most is the shape of the data, not its size.
 
 `Serialize.FindUnstorable` catches all of these, and a key that is neither a
 string nor a number besides. `Data.Edit` runs it for you and answers
-[`"unsupported"`](/reference/data/#outcome).
+[`"unsupported"`](/reference/data/#outcome-type).
 
 Beyond the shape, three ceilings are worth knowing about:
 
@@ -44,8 +44,8 @@ saves of a large profile can cost more than a hundred saves of a small one.
 Names for stores, scopes, and keys are short. Building a key out of several
 joined values is the usual way to overrun that.
 
-**Versioning.** Every write keeps previous versions for a retention window, which
-is what makes an accidental [`Data.Reset`](/reference/data/#datareset)
+**Versioning.** Every write keeps previous versions for a retention window,
+which is what makes an accidental [`Data.Reset`](/reference/data/#datareset)
 recoverable. It is a window, not an archive.
 
 Current numbers: [Data store error codes and limits][datastores].
@@ -59,17 +59,18 @@ the constraint to design around. A message that never arrives must not leave
 your game in a broken state.
 
 This is why cross-server player writes go through
-[`Data.Edit`](/reference/data/#writing-to-anybody) instead. It routes through
-`Store`, which lands the change in the player's saved data whether or not any
-server was listening, and never writes over a session it does not own.
+[`Data.Edit`](/reference/data/#remote-edits-and-replication)
+instead. It routes through `Store`, which lands the change in the player's
+saved data whether or not any server was listening, and never writes over a
+session it does not own.
 
 - **The message size ceiling is around a kilobyte**, far smaller than a
   DataStore value. This is the limit `Compress.Encode` exists to help with, and
   it is easy to exceed with an ordinary table.
-- **Sends, receives, and subscriptions all have their own budgets**, each scaling
-  with players or servers. [`Shared`](/reference/shared/) counts this server's
-  publishes and subscriptions against them, and waits a moment for room rather
-  than failing at once.
+- **Sends, receives, and subscriptions all have their own budgets**, each
+  scaling with players or servers. [`Shared`](/reference/shared/) counts this
+  server's publishes and subscriptions against them, and waits a moment for room
+  rather than failing at once.
 
 Use it for announcements, shutdown coordination, and cache invalidation. Do not
 use it as a data channel.

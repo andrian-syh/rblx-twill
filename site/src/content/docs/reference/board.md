@@ -3,46 +3,56 @@ title: Board
 description: An ordered data store leaderboard read from a cache and written in batches
 ---
 
-**Server only.** Requiring this from a client fails at the require, naming the
-module.
-
 ```luau
-local Board = require("@game/ServerScriptService/Twill").Board
+local Board = require("@game/ServerScriptService/Twill/Board")
 
 local wins = Board.new("Wins", { Size = 10 }, bag)
 wins:Increment(player.UserId, 1)
 wins.OnUpdated:Connect(showTop)
 ```
 
+**Server only.** Requiring this from a client fails at the require.
+
 ## Reading
 
-The top of the board is read on a timer and kept, so `Top` never yields and
-costs nothing. A read that fails keeps the last one. A value written appears
-only after it has been written and the next read has happened, and an ordered
-data store may take a few seconds to show a new value.
+The top entries are read on a timer and cached, so `Top` never yields. A failed
+read keeps the previous cached entries. New writes appear only after they flush
+and the next read completes; ordered data stores can also take several seconds
+to reflect updates.
 
 ## Writing
 
-`Set` and `Increment` do not write. They gather changes per entry, and the
-board writes them together on a timer, one write per entry.
+`Set` and `Increment` queue pending changes per entry instead of writing
+immediately, flushing them together on a timer as one write per entry.
 
-- An `Increment` after a `Set` adds to the value being set.
-- A `Set` replaces anything gathered before it.
-- Writing stops when the engine reports no ordered write budget left. The rest
-  waits for the next flush.
-- A write that fails is kept and merged with anything asked for since. A `Set`
-  asked for since the failure wins.
+- An `Increment` after a `Set` adds to the pending `Set` value.
+- A `Set` replaces any pending value for that key.
+- Flushing stops when the ordered write budget runs out; remaining entries wait
+  for the next flush.
+- A failed write re-queues behind newer changes; a newer `Set` overrides it.
 
-Whatever is still waiting is written when the server closes, and in the
-background when the board is destroyed. Either way the board waits for a write
-already under way, then keeps writing, including changes made meanwhile, until
-nothing waits or 25 seconds pass. A change still waiting then is lost, and an
-`Error` says how many.
+Pending changes flush on server shutdown and in the background when the board
+is destroyed. In both cases, `Board` waits out any active flush and keeps
+writing, including new changes added during shutdown, until empty or 25 seconds
+pass. Remaining unwritten entries are lost and logged at `Error`.
 
-Values are whole numbers below 2^53 in size, because ordered data stores hold
-nothing else.
+Values must be whole numbers below 2^53 in magnitude, matching ordered data
+store limits.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Board.new` | `[Server]` | `Board` | Open a leaderboard over an ordered data store |
+| `Options` | `[Server]` | Type | Size, sort direction, refresh, and flush intervals |
+| `Board:Set` | `[Server]` | `()` | Queue an absolute score for a key |
+| `Board:Increment` | `[Server]` | `()` | Queue a score delta for a key |
+| `Board:Top` | `[Server]` | `{ Entry }` | Read cached leaderboard entries |
+| `Entry` | `[Server]` | Type | Snapshot row with key, user id, value, and rank |
+| `Board:Flush` | `[Server]` | `()` | Write queued updates now |
+| `Board:Refresh` | `[Server]` | `()` | Read the top entries now |
+| `Board:Destroy` | `[Server]` | `()` | Stop timers and flush remaining changes |
+| `Board.OnUpdated` | `[Server]` | `Signal` | Fires after each successful read |
 
 ### `Board.new`
 
@@ -58,21 +68,21 @@ function Board.new(name: string, options: Options?, owner: Bag?): Board
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `name` | `string` | The ordered data store's name. 1 to 50 characters. |
-| `options` | `Options?` | How many entries to show, which way round, and how often to read and write. |
-| `owner` | `Bag?` | A bag that destroys the board when it closes. |
+| `name` | `string` | Ordered data store name, 1 to 50 characters. |
+| `options` | `Options?` | Entry count, sort order, read interval, and write interval. |
+| `owner` | `Bag?` | Bag that destroys the board when it closes. |
 
 **Returns**
 
 `Board` - The board, reading its first page in the background.
 
-Throws on a name or an option out of range.
+Throws on a name or option out of range.
 
 ### `Options`
 
 | Field | Default | Meaning |
 | :--- | ---: | :--- |
-| `Size` | `10` | Entries shown. 1 to 100. |
+| `Size` | `10` | Entries shown, 1 to 100. |
 | `Ascending` | `false` | Lowest first instead of highest first. |
 | `Refresh` | `60` | Seconds between reads. At least 10. |
 | `Flush` | `60` | Seconds between writes. At least 6. |
@@ -81,7 +91,7 @@ Throws on a name or an option out of range.
 
 `[Server]`
 
-Sets an entry to a value, replacing whatever it held.
+Queues an absolute value for an entry, replacing pending updates.
 
 ```luau
 function Board:Set(key: number | string, value: number)
@@ -91,28 +101,28 @@ function Board:Set(key: number | string, value: number)
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `key` | `number \| string` | A user id, or a key of your own of up to 50 characters. |
-| `value` | `number` | A whole number. |
+| `key` | `number \| string` | A whole user id, or a string of 1 to 50 characters. |
+| `value` | `number` | A whole number below 2^53 in magnitude. |
 
-Throws on a key or value that cannot be stored.
+Throws on an invalid key or value.
 
 ### `Board:Increment`
 
 `[Server]`
 
-Adds to an entry, or takes away with a negative amount.
+Queues a delta for an entry, or subtracts when negative.
 
 ```luau
 function Board:Increment(key: number | string, delta: number)
 ```
 
-Throws on a key or amount that cannot be stored.
+Throws on an invalid key or delta.
 
 ### `Board:Top`
 
 `[Server]`
 
-Returns the top of the board as it was last read. Never yields.
+Returns the last cached top entries without yielding.
 
 ```luau
 function Board:Top(): { Entry }
@@ -120,22 +130,22 @@ function Board:Top(): { Entry }
 
 **Returns**
 
-`{ Entry }` - Frozen entries, best first.
+`{ Entry }` - Frozen entries in board order.
 
 ### `Entry`
 
 | Field | Type | Meaning |
 | :--- | :--- | :--- |
 | `Key` | `string` | The stored key. |
-| `UserId` | `number?` | The key as a number, when it is one. |
+| `UserId` | `number?` | Numeric user id when `Key` parses as a number. |
 | `Value` | `number` | The stored value. |
-| `Rank` | `number` | Position on the board, from 1. |
+| `Rank` | `number` | Position on the board, starting at 1. |
 
 ### `Board:Flush`
 
 `[Server]`
 
-Writes what is waiting now. A write already under way is waited out first.
+Writes pending changes now, waiting for any active flush to finish first.
 
 ```luau
 function Board:Flush()
@@ -147,7 +157,7 @@ Yields.
 
 `[Server]`
 
-Reads the top of the board now. A read already under way is waited out first.
+Reads the top entries now, waiting for any active read to finish first.
 
 ```luau
 function Board:Refresh()
@@ -159,7 +169,7 @@ Yields.
 
 `[Server]`
 
-Stops reading and writing on a timer, and writes whatever is waiting in the
+Stops scheduled reads and writes, and flushes pending changes in the
 background. Safe to call more than once.
 
 ```luau
@@ -168,7 +178,9 @@ function Board:Destroy()
 
 ### `Board.OnUpdated`
 
-Fires with the new entries after every read.
+`[Server]`
+
+Fires with the frozen entries after each successful read.
 
 ```luau
 Board.OnUpdated: Signal<(entries: { Entry }) -> ()>

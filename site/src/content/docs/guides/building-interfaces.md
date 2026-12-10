@@ -3,20 +3,27 @@ title: Build interfaces from data
 description: Describe a screen as a table, build it in one pass, and follow state without a view layer
 ---
 
-Building UI by hand produces the same forty lines every time: create, set six
-properties, parent, repeat, then hunt for the label again later with a chain of
-`FindFirstChild`.
+Building Roblox UI imperatively repeats the same boilerplate: create an
+instance, assign properties, set `Parent`, and look up labels again later with
+`FindFirstChild`. Use [`Tree`](/reference/tree/) to declare an interface as a
+data table, build it in one pass, and bind named `Ref` instances to replicated
+state.
 
-[`Tree`](/reference/tree/) takes the description instead. You write what the
-screen is, get back the pieces you named, and bind them to state yourself.
+`Tree` is a builder rather than a reactive view framework. It has no
+reconciliation loop and works best for HUDs and static panels.
 
-This is deliberately not a view layer. Twill has no reconciliation and no state
-binding of its own; what it has is a builder and a subscription, which together
-cover most of a HUD without bringing in a framework.
+Prerequisites: [`Replication`](/reference/replication/),
+[`Scope`](/reference/scope/), and [`Format`](/reference/format/).
 
 ## Describe it
 
-```luau
+Six keys are reserved by `Tree`: `ClassName`, `Name`, `Children`, `Attributes`,
+`Events`, and `Ref`. Every other key in a spec table is assigned as an instance
+property.
+
+```luau title="ReplicatedStorage/Client/Controllers/CounterUi"
+local Twill = require("@game/ReplicatedStorage/Twill")
+
 local root, refs = Twill.Tree.Build({
 	ClassName = "Frame",
 	Name = "CoinCounter",
@@ -30,7 +37,7 @@ local root, refs = Twill.Tree.Build({
 		},
 		{
 			ClassName = "TextLabel",
-			-- Named, so it can be reached later without searching for it.
+			-- Named in refs so code never hunts with FindFirstChild.
 			Ref = "Amount",
 			Size = UDim2.fromScale(1, 1),
 			BackgroundTransparency = 1,
@@ -42,12 +49,10 @@ local root, refs = Twill.Tree.Build({
 refs.Amount.Text = "ready"
 ```
 
-Any key that is not one of the six reserved names is written as a property, so a
-spec reads like the instance it becomes.
-
 ## Follow state
 
-A `Ref` plus a subscription is the whole binding.
+Pair a `Ref` with `Replication.Subscribe` so UI updates whenever the server
+changes replicated data.
 
 ```luau title="ReplicatedStorage/Client/Controllers/HudController"
 local Twill = require("@game/ReplicatedStorage/Twill")
@@ -57,8 +62,7 @@ local HudController = {}
 function HudController.Start()
 	local root, refs = Twill.Tree.Build(HUD_SPEC, playerGui)
 
-	-- Fires once immediately if the value is already known, so there is no
-	-- separate "draw the initial state" step.
+	-- Fires immediately if Data.Coins already arrived, so no separate init draw.
 	Twill.Replication.Subscribe("Data.Coins", function(coins)
 		refs.Amount.Text = Twill.Format.Comma(coins or 0)
 	end)
@@ -67,14 +71,18 @@ end
 return HudController
 ```
 
-Nothing publishes coins here. A field named in `Data.Configure` does it, and the
-label follows the server's own write.
-
 ## Bind a whole panel
 
-One subscription per field reads fine for two fields and repeats badly for ten.
-The repetition is always the same shape, a path, a ref, a property, and a
-formatter, so write it down once, in your own controller:
+For panels with many fields, write a small local `bind` helper in your
+controller rather than repeating `Subscribe` boilerplate.
+
+:::caution[Give a per-player binding a bag]
+Passing no `bag` leaves a `Replication.Subscribe` callback alive until the
+client session ends, holding a strong reference to `instance`. That works for a
+permanent HUD, but leaks memory for UI built per character, popup, or list
+row. Pass a [`Scope`](/reference/scope/) bag whenever the UI has a shorter
+lifetime.
+:::
 
 ```luau
 local function bind(path: string, instance: Instance, property: string, show: ((any) -> any)?)
@@ -88,24 +96,10 @@ bind("Data.Level", refs.Level, "Text", tostring)
 bind("Data.Boost", refs.BoostIcon, "Visible")
 ```
 
-Six lines buy you one line per binding, and the shape stays yours: a panel that
-wants a colour rule or a tween instead of a plain write changes `bind` rather
-than arguing with a framework about it.
-
-Twill does not ship that helper on purpose. It is six lines, every game wants it
-slightly differently, and a `Bind` in the framework would have to guess about
-transforms, defaults, and what a `nil` means on a property that cannot hold one.
-
-:::caution[Give a per-player binding a bag]
-The `bag` above is doing real work. A subscription with no bag lives until the
-session ends, and its callback holds the instance it writes into. That is fine
-for a HUD that lives as long as the session, and a leak for anything built per
-player or per character.
-:::
-
 ## Handle input
 
-`Events` connects signals by name, after the properties are written.
+`Events` connects signals by name after all properties and attributes are set,
+so `GetPropertyChangedSignal` handlers see only changes made after `Build`.
 
 ```luau
 {
@@ -123,17 +117,15 @@ player or per character.
 }
 ```
 
-Properties and attributes are set before anything is connected, so a
-`GetPropertyChangedSignal` handler passed through `Events` hears only the
-changes you make afterwards, not the ones the build itself performed.
-
-Children are built after the events connect, so a handler that could fire
-immediately should not assume the rest of the tree exists yet.
+Children are built after `Events` connects, so a callback that could fire
+immediately should not assume child instances already exist.
 
 ## Reuse a spec
 
-A spec is data, so it can be a function of its input and built as many times as
-you need.
+A spec is plain data, so a helper function can generate repeated rows or slots.
+`Tree.Build` collects every `Ref` across all depths into one flat table; when
+two nodes share a `Ref`, the later one overwrites the earlier one. Give
+repeated nodes unique `Ref` names.
 
 ```luau
 local function slotSpec(index: number)
@@ -154,40 +146,31 @@ for index = 1, 9 do
 end
 ```
 
-`Build` collects every `Ref` at any depth into one flat table. Two instances
-asking for the same name means the later one wins and the earlier one becomes
-unreachable. Where a spec is built repeatedly, put the index in the name, as
-above.
-
 ## Clean up
 
-`Events` connections last until the tree is destroyed. For UI under a
-`PlayerGui` that is enough, because Roblox removes it with the player.
+`Events` connections disconnect automatically when `root` is destroyed. UI
+inside `PlayerGui` clears when the player leaves.
 
-Anything longer-lived, or anything parented into the world, should have an
-owner. Pass a [`Scope`](/reference/scope/) bag as the third argument, and the
-tree is destroyed, connections and all, when the bag closes:
+For UI or world instances with shorter lifetimes, pass a `Scope` bag as the
+third argument to `Tree.Build` and add subscriptions to the same bag:
 
 ```luau
 local root = Twill.Tree.Build(spec, workspace, bag)
-```
-
-Subscriptions are separate and need the same treatment:
-
-```luau
 bag:Add(Twill.Replication.Subscribe("Data.Coins", onCoins))
 ```
 
 ## When to bring a UI library
 
-`Tree` builds once. It does not re-render when your state moves, and it keeps no
-view state.
+`Tree` builds an instance tree once and mutates properties in place. When your
+UI layout changes shape dynamically with state (variable-length lists, swapping
+tabs, conditional subtrees), use a reactive UI library for those views while
+keeping Twill for data, networking, and lifecycle.
 
-That is fine for a HUD, where a handful of labels follow a handful of values. It
-stops being fine when the shape of the screen depends on state: a list whose
-length changes, a panel that swaps layouts, anything you would otherwise rebuild
-by destroying and recreating.
+## Verify it works
 
-At that point reach for a reactive library. Twill has no opinion and no
-integration to get in the way, and you can keep using it for everything that is
-not the view.
+1. Start Play Solo and inspect `PlayerGui` in Explorer to confirm `CoinCounter`
+   and its child `TextLabel` appear with the expected properties.
+2. Update `data.Coins` on the server (or via `Replication.SetFor`) and confirm
+   `refs.Amount.Text` updates immediately on the client.
+3. Close any temporary `bag` and confirm the built `root` instance is destroyed
+   and its `Replication.Subscribe` callbacks stop firing.

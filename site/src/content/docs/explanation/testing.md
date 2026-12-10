@@ -5,40 +5,41 @@ description: What Twill's own test suite covers, what it does not, and how to ve
 
 ## Playtests only prove the paths you walked
 
-Twill once described seven modules as verified by playtest. Reading those same
-modules afterwards turned up seven defects, none of which a playtest had caught:
-a join reward granted twice, a `false` that read as `nil`, a rate limiter that
-flooded its own log.
+Twill once listed seven modules as verified by playtest. Reading those modules
+afterwards turned up seven defects that playtesting had missed: a join reward
+granted twice, a `false` that read as `nil`, and a rate limiter that flooded
+its own log.
 
-None of them were exotic. They were not on the path anyone had walked.
+None of them were exotic. They sat off the path anyone had walked.
 
 A playtest proves the path you took. An assertion proves the contract.
 
 ## The suite that ships
 
 `ServerScriptService.TwillTests` holds the assertions. There is no test
-framework and there are no fixtures.
+framework and no fixture system.
 
 - Gated behind `RunService:IsStudio()`, so it never runs in production.
 - Runs itself on every playtest, with no command to remember.
-- A pass is one line. A failure names every check that failed.
-- One failure does not stop the rest, so a single break does not hide the others.
+- A pass prints one line. A failure names every check that failed.
+- One failure does not stop the rest, so a single break hides nothing else.
 
-It covers every module that can be exercised from one server, including `Bag`,
-`Signal`, `Scope`, `Loop`, `Net` and its wire format, server `Replication`,
-`Store`, `Data` migrations and sessions, `Tree`, `Tween`, `Async`, `Pool`,
-`Config`, `Shared`, `Board`, `Random`, `Token`, `Chance`, `Navigation`, the
-console's rank gate, and the rules of the Trade, Inventory, Wallet and Reward
-kits. It
-also carries
-known-answer tests for the cryptographic primitives against official RFC
+The suite covers every module that can be exercised from one server. That
+includes `Bag`, `Signal`, `Scope`, `Loop`, `Net` and its wire format, server
+`Replication`, `Store`, and `Data` migrations and sessions.
+
+It also exercises `Tree`, `Tween`, `Async`, `Pool`, `Config`, `Shared`, `Board`,
+`Random`, `Token`, `Chance`, `Navigation`, the console's rank gate, and the kit
+rules. Known-answer tests verify the cryptographic primitives against RFC
 vectors.
 
-`Store` is also checked with storage failing. Its stand-in store fails a call
-before or after it writes, runs a transform twice, and refuses one that yields. The suite uses those to
-check a write of unknown outcome, a last write that fails, a caller stopped
-while waiting, and a seeded run of random saves, leaves, returns and failures
-that must lose nothing a session held.
+`Store` is also tested with storage failing. Its stand-in store fails a call
+before or after writing, runs transforms twice, and refuses transforms that
+yield.
+
+The suite uses those hooks to check writes of unknown outcome, failing final
+writes, and callers stopped mid-wait. A seeded run of random saves, leaves,
+returns, and failures verifies that no open session loses data.
 
 ## The client half
 
@@ -50,22 +51,21 @@ stays in `TwillTests`, so a run still ends in one line.
 
 Through it the suite checks, with a real client:
 
-- `Net`: calls arrive with their arguments, questions are answered, refusals by
-  `Schema`, `Validate`, rank and a raising handler are answered as served, calls
-  over the rate are dropped, and pushes arrive on both remotes.
-- `Net.GetStats`: traffic and refusals are counted against the right remote.
-- `Net` guards: a client refuses a message larger than the server admits,
-  `TryAsk` reports answered and refused questions, a call on the wrong channel is
-  refused, a call fanned out to several players arrives for each, a slow answer
-  holds up nothing, and a remote declared differently on the client stays unsent.
+- `Net`: calls arrive with their arguments, questions are answered, and refusals
+  by `Schema`, `Validate`, rank, and raising handlers return their replies.
+  Calls over the rate drop, and pushes arrive on both remotes.
+- `Net.GetStats`: traffic and refusals count against the right remote.
+- `Net` guards: clients reject oversized calls, `TryAsk` separates outcomes,
+  wrong-channel calls fail, fan-out calls reach every target, slow handlers
+  block nothing else, and mismatched client declarations stay unsent.
 - `Replication`: shared and player keys, paths, cleared keys, and a key that
   cannot be sent not holding back the rest.
 - `Lifecycle`: boot order, every `Init` before any `Start`, a failed `Init`
   kept to its own service, and the player gate and bag.
 - The `Replicate` binding of `Data`.
-- The Trade kit: every ask a lone player makes is turned down with a notice. With
-  a second player, in Clients and Servers mode, a whole trade runs between the
-  two clients and the coins are counted on both sides.
+- The Trade kit: a lone player's asks fail with a notice. With a second player
+  in Clients and Servers mode, a full trade completes and coins reconcile on
+  both sides.
 - The Inventory and Wallet kits: what a player holds and what they have of a
   currency reach their own client, and the client halves change nothing. With a
   second player, a currency is transferred between the two.
@@ -74,9 +74,9 @@ Through it the suite checks, with a real client:
 - `Data.Transact`: a change that raises, yields or fails `Validate` is undone,
   and an effect it deferred never runs.
 
-The declarations both halves share live in one module beside the client half,
-so the two can never disagree about a remote. One remote there is declared
-differently on each side on purpose, to check that the client refuses it.
+Shared remote declarations live in one module beside the client half so the
+two sides stay in sync. One remote there is intentionally mismatched on each
+side to test that the client refuses to send it.
 
 ## The shape it uses
 
@@ -94,25 +94,24 @@ check("a bucket refuses once the burst is gone", not bucket:Take())
 The name of a check is a sentence stating what should be true. When it fails,
 the name alone tells you what broke, without anyone reading the test.
 
-That is the whole reason for not using a framework here. A framework would give
-better reporting and a worse habit: naming tests after the function they call
-rather than after the claim they make.
+That is why no test framework sits here. A framework encourages naming tests
+after the function they call instead of the contract they assert.
 
 ## What is not covered, and why
 
 | Untested | Why it is hard |
-| --- | --- |
+| :--- | :--- |
 | `OnPlayerRemoving` in `Lifecycle` | The only player would have to leave, which ends the playtest. |
 | A `Critical` service failing to boot | It kicks every player, the harness included. |
 | `Teleport.Send` reaching another server | Studio cannot teleport. |
 | `Path.Blocked` in `Navigation` | It needs the world to change under an agent that is already walking. |
 | The whole trade, in a solo playtest | It needs two players; the suite says so and skips it. |
 
-What these have in common is that the run would have to end, leave, or move
-while the assertion is watching. They are not skipped because they are
-unimportant; they are skipped because a playtest cannot hold them still.
-[Check what Studio cannot](/guides/live-server-checks/) covers teleports on a
-live server.
+These cases all require the session to end, move servers, or mutate the map
+under a live path while the assertion watches. They are skipped because a local
+playtest cannot hold them still, not because they are unimportant.
+[Check what Studio cannot](/guides/live-server-checks/)
+covers teleports on a live server.
 
 Saying so is more useful than a coverage percentage that counts the easy parts.
 
@@ -127,13 +126,14 @@ already configured reappears as though it had not been.
 Worse, that fresh instance runs its own initialisation and connects to the same
 real services, so testing this way can leave live connections behind.
 
-Add a temporary `Script` or `LocalScript`, playtest, read the output, delete it.
+Add a temporary `Script` or `LocalScript`, playtest, read the output, and delete
+it afterwards.
 
 ### Edit-mode caches modules
 
 After editing a module's source, the Edit VM may still hand you the previous
 version. Measurements taken that way can contradict themselves in ways that look
-like a bug in the code rather than in the measurement.
+like a bug in the code instead of the measurement.
 
 **Verify through a playtest.** If a number looks impossible, suspect the
 instrument before the subject.
@@ -160,7 +160,7 @@ Twill.Log.SetLevel("Debug")
 ```
 
 Pair it with [`Error.Install`](/reference/error/) so failures nobody handled
-leave a record with their trace, rather than a single red line with no context.
+leave a record with their trace, instead of a single red line with no context.
 
 ### Test at population, not alone
 
@@ -176,14 +176,13 @@ cannot prove isolation between players at all.
 2. **Run it in the right session.** Anything touching cross-player replication
    needs two clients.
 3. **Read the output.** Absence of an error is not evidence of success,
-   particularly where a module is designed to refuse quietly.
+   particularly where a module is designed to refuse without throwing.
 4. **When numbers contradict each other, suspect the instrument.**
 
 That fourth rule has earned its place. A compression measurement once claimed a
 2000x ratio and a larger output in the same breath. The code was fine; the Edit
 VM was serving a cached module.
 
-The same rule applies to tooling outside Studio. A search tool that reports line
-numbers from a normalised copy of a file will disagree with the editor about
-where a function sits, and the honest first conclusion is that the two tools
-count differently, not that the file changed underneath you.
+The same rule applies to tooling outside Studio. A search tool reading a
+normalised copy of a file reports different line numbers than your editor.
+Assume the two tools count differently before assuming the file changed.

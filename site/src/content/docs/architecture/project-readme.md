@@ -3,20 +3,42 @@ title: Project README
 description: The Weave rules as a module that lives in the place, for the people who work in it
 ---
 
-This guide puts the rules inside the place, as a `ModuleScript` named `README`.
-It applies to every Weave project. A person who opens the place in Studio then
-has the map, the rules, and the project's own notes without leaving the editor.
+Put the Weave map, rules, and project notes inside the place as
+`ServerScriptService/README`. Anyone opening Studio sees the project rules
+without leaving the editor.
 
-The module holds one comment and returns an empty table. Nothing requires it.
+| Property | Detail |
+| :--- | :--- |
+| Location | `ServerScriptService/README` (non-replicated, outside `Services`) |
+| Class | `ModuleScript` returning `{}` |
+| Required by | Nothing (reference only) |
+| You maintain | `STATUS`, `NEVER`, and `WORLD CONTRACT` |
 
 ## Add it
 
-1. Add a `ModuleScript` named `README` in `ServerScriptService`.
-2. Replace its contents with the text below.
-3. Fill in the four lines under Status.
+1. Create a `ModuleScript` named `README` directly inside `ServerScriptService`.
+2. Replace its contents with the template below.
+3. Fill in the four fields under `STATUS`.
 
-It sits in `ServerScriptService` so that it does not replicate, and outside
-`Services` so that it does not boot.
+Placing `README` outside `Services` keeps `Lifecycle` from booting it, and
+placing it in `ServerScriptService` keeps it off clients.
+
+## Keep it true
+
+Update project-specific sections as the game changes, and leave the folder map
+and rules R1 to R12 intact. Record any intentional departure directly under the
+rule with your reason.
+
+| Section | Update when |
+| :--- | :--- |
+| `STATUS` | You upgrade Twill, change the owner, or review the rules. |
+| `NEVER` | The team agrees on a project-specific prohibition. |
+| `WORLD CONTRACT` | Code starts or stops reading a tag or attribute. |
+
+Number any project rule outside R1 to R12, such as `P1`, so nobody mistakes it
+for a Weave rule.
+
+## Module template
 
 ```luau title="ServerScriptService/README"
 --[[
@@ -208,20 +230,3 @@ It sits in `ServerScriptService` so that it does not replicate, and outside
 
 return {}
 ```
-
-## Keep it true
-
-Three parts belong to your project, and change with it.
-
-| Part | Update it when |
-| :--- | :--- |
-| Status | The foundation is upgraded, the owner changes, or the rules are reviewed. |
-| Never | The team agrees a prohibition of its own. Add it to the list. |
-| World contract | Code starts or stops reading a tag or an attribute. |
-
-Leave the map and rules R1 to R12 as they are. A project that departs from a
-rule records the departure under the rule, with the reason, and keeps the
-number.
-
-A rule of your own takes a number outside R1 to R12, such as `P1`, so nobody
-mistakes it for a Weave rule.

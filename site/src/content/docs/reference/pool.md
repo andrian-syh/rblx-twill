@@ -28,6 +28,15 @@ makes a new one when it next needs one, within its ceiling.
 
 ## API
 
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Pool.new` | Server, Client | `Pool` | Creates and pre-fills a part or model pool. |
+| `Options` | Server, Client | type | Pre-fill size, cap, parent, and park position. |
+| `Pool:Take` | Server, Client | `Instance?` | Takes a waiting copy or clones within `Max`. |
+| `Pool:Return` | Server, Client | none | Parks a taken copy back in the pool. |
+| `Pool:Count` | Server, Client | `(number, number)` | Counts waiting and active copies. |
+| `Pool:Destroy` | Server, Client | none | Destroys all copies made by the pool. |
+
 ### `Pool.new`
 
 `[Server]` | `[Client]`

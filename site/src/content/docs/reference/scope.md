@@ -33,8 +33,8 @@ without knowing about each other.
 ## Bags that clean up after themselves
 
 A character bag attaches itself to the character. An instance destroyed without
-the bag being closed takes the bag with it, and the bag removes its own entry, so
-nothing here holds a dead `Instance`.
+the bag being closed takes the bag with it, and the bag removes its own entry,
+so nothing here holds a dead `Instance`.
 
 A character created outside `game` is not attached, since there is nothing to
 watch. Closing it is then the caller's job.
@@ -58,6 +58,18 @@ This is a one way switch, and it applies to every player from that point on.
 [`Lifecycle`](/reference/lifecycle/) calls it when a player gate is set.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`Scope.Player`](#scopeplayer) | `[Server]` \| `[Client]` | `Bag` | Returns the bag closed when the player leaves. |
+| [`Scope.Character`](#scopecharacter) | `[Server]` \| `[Client]` | `Bag` | Returns the bag closed when the character is removed. |
+| [`Scope.Alive`](#scopealive) | `[Server]` \| `[Client]` | `Bag` | Returns the bag closed when the humanoid dies. |
+| [`Scope.Framework`](#scopeframework) | `[Server]` \| `[Client]` | `Bag` | Returns the session-long framework bag. |
+| [`Scope.Close`](#scopeclose) | `[Server]` \| `[Client]` | `()` | Closes a player's bag immediately. |
+| [`Scope.CloseCharacter`](#scopeclosecharacter) | `[Server]` \| `[Client]` | `()` | Closes a character's bag immediately. |
+| [`Scope.CloseAlive`](#scopeclosealive) | `[Server]` \| `[Client]` | `()` | Closes a character's alive bag immediately. |
+| [`Scope.CloseAll`](#scopecloseall) | `[Server]` \| `[Client]` | `()` | Closes every bag, shortest lifetime first. |
+| [`Scope.OwnPlayerClosing`](#scopeownplayerclosing) | `[Server]` \| `[Client]` | `()` | Transfers player bag closing to the caller. |
 
 ### `Scope.Player`
 
@@ -139,6 +151,9 @@ Closes a character's bag now.
 function Scope.CloseCharacter(character: Model)
 ```
 
+Does nothing when there is no bag to close. Throws when given anything but a
+`Model`.
+
 ### `Scope.CloseAlive`
 
 `[Server]` | `[Client]`
@@ -148,6 +163,9 @@ Closes a character's alive bag now, without waiting for a death.
 ```luau
 function Scope.CloseAlive(character: Model)
 ```
+
+Does nothing when there is no bag to close. Throws when given anything but a
+`Model`.
 
 ### `Scope.CloseAll`
 

@@ -1,24 +1,23 @@
 ---
 title: Quick start
-description: Boot both sides, save a player's data, and watch a service run
+description: Boot both sides, save player data, replicate a field, and verify Studio Output
 ---
 
-By the end of this page you will have a server that loads player data, boots a
-service, and prints a line when a player is ready.
+In under ten minutes, you will boot both server and client with `Lifecycle`,
+save a player's visit count with `Data`, replicate it to the client, and verify
+the Roblox Studio Output.
 
-This continues from [Installing Twill](/getting-started/installation/). Both
-folders should already be in place.
+This continues from [Installing Twill](/getting-started/installation/). Remove
+the temporary `VerifyInstall` script if you created it in step 3.
 
-## 1. Write the boot script
+## 1. Write the server boot script
 
 Add a `Script` named `Main` in `ServerScriptService`.
 
 ```luau title="ServerScriptService/Main"
 local Twill = require("@game/ServerScriptService/Twill")
 
--- Names the DataStore and the shape a new profile starts as. Fields missing
--- from an existing profile are filled in from the template on load, so adding
--- a field later needs nothing else.
+-- Configure the store, default template, and replicated fields before Start.
 Twill.Data.Configure({
 	Store = "PlayerData",
 	Version = 1,
@@ -26,107 +25,123 @@ Twill.Data.Configure({
 		Coins = 0,
 		Visits = 0,
 	},
+	Replicate = { "Coins", "Visits" },
 })
 
--- Holds each joining player until their data exists. Without this, services
--- would see players before their saved data arrived, and every one of them
--- would have to check for itself.
+-- Hold joining players until their saved profile loads.
 Twill.Lifecycle.SetPlayerGate(Twill.Data.Gate)
 
--- Finds every ModuleScript that is a direct child of Services, sorts them,
--- and boots them. Call it once, after everything above is configured.
+-- Boot every direct ModuleScript child in ServerScriptService.Services.
 Twill.Lifecycle.Start(script.Parent.Services)
 ```
 
-Order matters here. `Configure` and `SetPlayerGate` both run before `Start`,
-because `Start` is what begins letting players through.
+Call `Data.Configure` and `Lifecycle.SetPlayerGate` before `Lifecycle.Start`.
+`Start` connects `Players.PlayerAdded` and begins admitting players.
 
-## 2. Write a service
+## 2. Write a server service
 
-Add a `ModuleScript` named `WelcomeService` inside `Services`.
+Add a `ModuleScript` named `WelcomeService` inside
+`ServerScriptService/Services`.
 
 ```luau title="ServerScriptService/Services/WelcomeService"
+local Twill = require("@game/ServerScriptService/Twill")
+
 local WelcomeService = {}
+local logger = Twill.Log.new("Welcome")
 
--- Every hook is optional, so this one module is already a complete service.
--- It runs once per player, after their data has loaded.
-function WelcomeService.OnPlayerReady(player, data)
-	-- `data` is the live profile table. Mutating it saves on its own:
-	-- there is no commit step, and no save call belongs in BindToClose.
+function WelcomeService.OnPlayerReady(player, data, bag)
+	-- Mutating `data` marks the session dirty and saves automatically.
 	data.Visits += 1
+	logger:Info(`{player.Name} has visited {data.Visits} time(s)`)
 
-	print(`{player.Name} has visited {data.Visits} time(s)`)
+	-- `bag` closes when the player leaves, disconnecting this listener.
+	bag:Connect(player.Chatted, function(message)
+		logger:Info(`{player.Name}: {message}`)
+	end)
 end
 
 return WelcomeService
 ```
 
-## 3. Play
+There is no manual save call or `BindToClose` handler to write.
+[`Data`](/reference/data/) flushes active sessions on shutdown, and
+[`Scope`](/reference/scope/) closes `bag` when the player leaves.
 
-Press **Play**. The output shows:
+## 3. Boot the client and subscribe
 
-```text
-Player1 has visited 1 time(s)
-```
-
-Stop and play again. The count goes up, because the profile was saved and
-reloaded.
-
-If the count does not increase, the output also shows a warning that storage
-cannot be reached. Enable **Studio Access to API Services** in
-**Game Settings → Security**. Without it, Twill keeps player data in memory and
-forgets it when you stop.
-
-## 4. Boot the client too
-
-The same `Lifecycle` runs on both sides, so your client code is discovered and
-ordered exactly the way your server code is.
-
-Add a `Folder` named `Client` inside `ReplicatedStorage`, and a `Folder` named
-`Controllers` inside that. Put a `ModuleScript` in `Controllers`.
+Create a `Folder` named `Client` inside `ReplicatedStorage`, and a `Folder`
+named `Controllers` inside `Client`. Add a `ModuleScript` named
+`HudController` inside `Controllers`.
 
 ```luau title="ReplicatedStorage/Client/Controllers/HudController"
+local Twill = require("@game/ReplicatedStorage/Twill")
+
 local HudController = {}
 
--- Start runs after every client module has finished Init, so by here it is
--- safe to reach for another one.
 function HudController.Start()
 	print("client booted")
+
+	Twill.Replication.Subscribe("Data.Visits", function(visits)
+		if visits then
+			print(`client sees {visits} visit(s)`)
+		end
+	end)
 end
 
 return HudController
 ```
 
-Then add a `LocalScript` in `StarterPlayerScripts` to start them.
+Add a `LocalScript` named `Client` inside `StarterPlayerScripts` to boot the
+client controllers.
 
 ```luau title="StarterPlayerScripts/Client"
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Twill = require("@game/ReplicatedStorage/Twill")
 
-Twill.Lifecycle.Start(ReplicatedStorage:WaitForChild("Client"):WaitForChild("Controllers"))
+local controllers = ReplicatedStorage:WaitForChild("Client"):WaitForChild("Controllers")
+Twill.Lifecycle.Start(controllers)
 ```
 
-Press **Play** again and `client booted` joins the output.
+## 4. Run and verify Studio Output
 
-The client gets discovery, ordering, and the two boot phases. It does not get
-the player pipeline, because on a client `PlayerAdded` means somebody else
-joined. Each side keeps its own boot list, so the two never interfere.
+Press **Play**. Expected Roblox Studio Output (server and client lines can
+interleave):
+
+```text
+[Twill.Lifecycle] booted 1 module
+[Twill.Lifecycle] booted 1 module
+client booted
+[Welcome] Player1 has visited 1 time(s)
+client sees 1 visit(s)
+```
+
+Stop and press **Play** again. `Visits` increments to `2` on both server and
+client because `Data` persisted the profile between runs.
+
+If `Visits` resets to `1`, Studio Output includes this warning:
+
+```text
+[Twill.Data] storage cannot be reached from this Studio session (NoAccess); player data lives in memory and is forgotten when the session stops
+```
+
+Enable **Studio Access to API Services** under **Game Settings → Security** so
+Studio can write to DataStores.
 
 ## What you now have
 
-- Player data with a template and a version number, ready for
-  [migrations](/core-guides/player-data/#change-a-field-later).
-- A boot order you control, and a gate that means no service ever sees a player
-  before their data exists.
-- One service on each side, discovered automatically. Adding another is one more
-  `ModuleScript` in the same folder.
+- Versioned player data configured in [`Data`](/reference/data/), with `Visits`
+  pushed to the client via [`Replication`](/reference/replication/).
+- Deterministic service and controller boot via
+  [`Lifecycle`](/reference/lifecycle/).
+- Scoped logging via [`Log`](/reference/log/) and automatic connection cleanup
+  via [`Scope`](/reference/scope/).
 
 ## Next
 
-The Core Guides take each piece properly:
-[Write a service](/core-guides/services/) for the server side,
-[Write a controller](/core-guides/controllers/) for the client.
+Continue to [Write a service](/core-guides/services/) and
+[Write a controller](/core-guides/controllers/) for multi-module projects.
 
-The folders on this page are the start of [Weave](/architecture/overview/), the
-layout Twill recommends for a whole project.
+Explore task [Guides](/guides/ranks-and-permissions/), read the full
+[Module reference](/reference/), or check [Weave](/architecture/overview/) for
+the recommended project layout.

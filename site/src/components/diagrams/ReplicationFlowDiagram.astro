@@ -1,0 +1,37 @@
+---
+import Diagram from '../Diagram.astro';
+---
+
+<Diagram
+	label="Server-to-client delta state replication flow"
+	caption="Replication diffs published state per player and transmits only mutated nested paths, falling back to a full snapshot on rejoin or reset."
+>
+	<svg viewBox="0 0 760 190" width="100%" role="img" aria-label="Replication diff and push flow diagram">
+		<defs>
+			<marker id="arr-rep" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+				<path d="M 0 1 L 10 5 L 0 9 z" class="diag-arrowhead" />
+			</marker>
+		</defs>
+
+		<rect x="20" y="30" width="195" height="125" rx="6" class="diag-box" />
+		<text x="36" y="56" class="diag-title">Server Source State</text>
+		<text x="36" y="78" class="diag-mono">Replication.Publish()</text>
+		<text x="36" y="98" class="diag-mono">Data Replicate = {'{...}'}</text>
+		<text x="36" y="122" class="diag-sub">Per-player shadow copy</text>
+
+		<rect x="265" y="30" width="220" height="125" rx="6" class="diag-box-accent" />
+		<text x="281" y="56" class="diag-title">Heartbeat / Flush Diff</text>
+		<text x="281" y="78" class="diag-sub">Unchanged frame = 0 bytes</text>
+		<text x="281" y="98" class="diag-mono">Mutated leaf path only</text>
+		<text x="281" y="122" class="diag-mono">Large patch -&gt; snapshot</text>
+
+		<rect x="535" y="30" width="205" height="125" rx="6" class="diag-box-ok" />
+		<text x="551" y="56" class="diag-title">Client Local View</text>
+		<text x="551" y="78" class="diag-mono">Replication.Get(key)</text>
+		<text x="551" y="98" class="diag-mono">Replication.OnChange()</text>
+		<text x="551" y="122" class="diag-sub">Read-only, push only</text>
+
+		<line x1="215" y1="92" x2="265" y2="92" class="diag-line" marker-end="url(#arr-rep)" />
+		<line x1="485" y1="92" x2="535" y2="92" class="diag-line-ok" marker-end="url(#arr-rep)" />
+	</svg>
+</Diagram>

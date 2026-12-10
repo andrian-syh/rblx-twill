@@ -3,31 +3,34 @@ title: Count past the number limit
 description: Hold a currency that grows without ceiling, and keep it exact through a save
 ---
 
-A Luau number holds whole values exactly to about nine quadrillion. Past that it
-starts rounding, and a DataStore round trip rounds again. For most games this
-never comes up. For an idle or simulator game it comes up on a Tuesday, when a
-player reports that their coins stopped going up.
+A Luau number stores whole integers exactly up to about nine quadrillion
+(`2^53`). Past that point, arithmetic and DataStore round trips round numbers
+down, so coins stop increasing by small amounts. Use
+[`BigNumber`](/reference/bignumber/)
+for compounding currencies that must stay exact at any magnitude.
 
-[`BigNumber`](/reference/bignumber/) holds the value as plain data a DataStore
-accepts, so one coin still means one coin at `1e100`.
+Prerequisites: [`Data`](/reference/data/) for saving player profiles and
+[`Replication`](/reference/replication/) if displaying the currency on clients.
 
 ## Decide before you ship
 
-Migrating a live currency from a number to a `BigNumber` means touching every
-place that reads it, and doing it while players hold both shapes. Deciding at
-the start costs nothing.
-
-Ask one question: can this value compound? A currency with multipliers,
-rebirths, or offline earnings compounds. A wins counter does not.
+Migrating a live currency from a number to `BigNumber` touches every reader and
+requires handling both shapes during rollout. Choose upfront: compounding
+currencies with multipliers, rebirths, or offline earnings belong in
+`BigNumber`; simple counters like wins do not.
 
 ## Store it
 
-```luau
+`BigNumber.new` returns plain table data with no metatable, so it survives
+DataStore serialisation intact.
+
+```luau title="ServerScriptService/Main"
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Data.Configure({
 	Store = "PlayerData",
 	Template = {
-		-- Plain data: a list of limbs and a sign. No metatable, which is
-		-- exactly why it survives a save.
+		-- Plain table of limbs and signum; survives DataStore saves as-is.
 		Coins = Twill.BigNumber.new(0),
 		Wins = 0,
 	},
@@ -36,11 +39,19 @@ Twill.Data.Configure({
 
 ## Spend and earn
 
-Every operation is a function call, and each returns a fresh value.
+Every operation is a function call that returns a fresh `BigNumber` value.
+
+:::danger[Guard the spend before making it]
+`BigNumber.Subtract` allows negative results and throws no error and performs
+no clamping. Always check `BigNumber.LessThan` before subtracting so a purchase
+never leaves a player with a negative balance.
+:::
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 local function tryBuy(data, price)
-	-- Not `<`. Comparison operators do not read these as amounts.
+	-- Use LessThan rather than `<`, because stored values carry no metatable.
 	if Twill.BigNumber.LessThan(data.Coins, price) then
 		return false
 	end
@@ -51,71 +62,61 @@ local function tryBuy(data, price)
 end
 ```
 
-:::danger[Guard the spend before making it]
-`Subtract` is allowed to go below zero and gives a negative value. There is no
-error and no clamp, so a missing check produces a player with minus four million
-coins and a support ticket.
-:::
-
 ## Why not operators
 
-A stored value has no metatable. Metatables do not survive a DataStore round
-trip, so `a + b` fails on the first read after a join, and works perfectly in
-Studio where the value was never saved.
-
-That is the worst shape a bug can take: correct in testing, broken only for
-returning players. Calling functions is the shape that works in every case.
+A stored `BigNumber` is a plain table without a metatable. Metatables do not
+survive DataStore round trips, so `a + b` can pass in Studio when never loaded
+from storage and then fail on first read for returning players. Calling
+`BigNumber` functions works identically before and after saving.
 
 ## Show it
 
-```luau
--- Client, following the replicated field.
+```luau title="ReplicatedStorage/Client/Controllers/CoinHudController"
+local Twill = require("@game/ReplicatedStorage/Twill")
+
 Twill.Replication.Subscribe("Data.Coins", function(coins)
 	if not coins then
 		return
 	end
 
-	-- Reads the same as every other shortened number in the game, because
-	-- both go through the same suffix list.
 	label.Text = Twill.BigNumber.Format(coins)
 end)
 ```
 
-`Format` abbreviates for display. `ToString` gives every digit, which is what
-you want when a value has to be written somewhere as text and read back.
-
-:::caution[`ToNumber` is a display tool, not a storage one]
-It is lossy above the range that made you reach for this module, and returns
-infinity well past it. Use it for ratios and progress bars. Never write the
-result back into saved data.
-:::
+`Format` abbreviates values with suffixes for HUD labels. `ToString` outputs
+every exact digit when storing or exporting text.
 
 ## Ranking it
 
-The Roblox player list sorts `IntValue` and `NumberValue` only, so a big number
-shows correctly and ranks nowhere.
+The Roblox player list sorts `IntValue` and `NumberValue` only, so a
+`BigNumber` formats cleanly in `leaderstats` but does not sort.
 
-Where ranking matters more than exactness, keep a clamped plain number beside
-the exact one and bind that:
+:::caution[`ToNumber` is a display tool, not a storage one]
+`ToNumber` loses precision past `2^53` and returns `math.huge` beyond double
+range. Use it only for ratios, progress bars, or sorting approximations, and
+never write the result back into saved currency data.
+:::
+
+Where ranking matters, store a clamped plain number beside the exact `BigNumber`
+and bind that for sorting:
 
 ```luau
--- The exact value stays the source of truth. This exists only to sort.
+-- Keep data.Coins as the exact balance; use CoinsRank only for sorting.
 data.Stats.CoinsRank = math.min(Twill.BigNumber.ToNumber(data.Coins), 2^53 - 1)
 ```
 
-The same applies to a leaderboard. An ordered data store, and `Twill.Board`
-over it, holds whole numbers below 2^53 only, so write the clamped value there
-too.
+The same rule applies to `OrderedDataStore` and `Twill.Board`, which accept
+whole numbers below `2^53` only.
 
 ## Migrating a live currency
 
-If it is already shipped as a plain number, a migration handles it, and
-`BigNumber.is` is how you tell the two shapes apart afterwards.
+If a currency already shipped as a plain number, convert it inside `Migrations`
+and use `BigNumber.is` to distinguish shapes:
 
 ```luau
 Migrations = {
 	[2] = function(data)
-		-- Runs once per profile, on load, before any service sees it.
+		-- Runs once per profile on load before services read it.
 		if not Twill.BigNumber.is(data.Coins) then
 			data.Coins = Twill.BigNumber.new(data.Coins or 0)
 		end
@@ -123,19 +124,27 @@ Migrations = {
 }
 ```
 
-Raise `Version` alongside it. A profile already at the target version is left
-untouched, so this is safe to leave in place forever.
+Bump `Version` alongside the migration. Profiles already at the target version
+skip the step, so leaving the migration in place is safe.
 
 ## Bound anything a player influences
 
 ```luau
--- An exponent taken from client input is a way to ask the server to
--- allocate without limit.
+-- Clamp player-supplied exponents before calling Power.
 local power = math.clamp(requested, 1, 8)
 
 data.Coins = Twill.BigNumber.Power(data.Coins, Twill.BigNumber.new(power))
 ```
 
-`Power` grows the result in memory as well as in magnitude. Everything else here
-is proportional to the size of its operands, which players grow slowly. An
-exponent is the one place they can grow it quickly.
+`Power` scales memory allocation as well as magnitude. Addition and
+multiplication grow proportional to operand size, whereas an unbounded exponent
+lets a caller exhaust memory in one call.
+
+## Verify it works
+
+1. Run a test in Studio calling `Twill.BigNumber.new("1000000000000000000")`
+   and adding `Twill.BigNumber.new(1)`.
+2. Confirm `Twill.BigNumber.ToString` returns `"1000000000000000001"` rather
+   than rounding to `"1000000000000000000"`.
+3. Call `tryBuy` with a price above the balance and confirm it returns `false`
+   without changing `data.Coins`.

@@ -4,10 +4,8 @@ description: The server publishes state, the client reads a local copy of it
 ---
 
 ```luau
--- Server
-Replication.SetFor(player, "Wallet", { Coins = 250 })
-
--- Client
+local Replication = require("@game/ReplicatedStorage/Twill").Replication
+-- Server: Replication.SetFor(player, "Wallet", { Coins = 250 })
 Replication.Subscribe("Wallet.Coins", function(coins)
 	coinLabel.Text = tostring(coins)
 end, bag)
@@ -43,14 +41,14 @@ Writes are collected and sent on an interval rather than per write. Setting one
 key several times in a frame costs one message.
 
 Each key travels as its own call. A key too large to send, or holding a value
-[`Types.Any`](/reference/net/#typesany) cannot carry, holds back only itself: it
-is reported, the record of what the player last received stays where it was,
+[`Types.Any`](/reference/net/#typesany) cannot carry, holds back only itself.
+It is reported, the record of what the player last received stays where it was,
 and it goes again the next time the key is written. Every other key still
 arrives.
 
-What is sent is a difference, not the whole value. Each player has a private
-record of what they were last sent, and only the fields that moved travel. A
-first message carries everything the player can see.
+What is sent is a difference, not the whole value. See
+[Networking and wire format](/explanation/networking-and-wire-format/#why-replication-is-strictly-delta-push)
+for how baseline diffs and commit-on-send work.
 
 Three controls sit on top of that:
 
@@ -64,18 +62,37 @@ Three controls sit on top of that:
 
 `SetValidator` refuses writes to a key unless a test passes. One guard per key.
 
-Every way of writing a key answers to it: `Set` and `SetFor`, and the path forms
-`SetPath`, `SetPathFor`, `Increment` and `IncrementFor`. A path write is tried on
-a copy first, so a refusal leaves nothing behind.
+Every way of writing a key answers to it: `Set` and `SetFor`, and the path
+forms `SetPath`, `SetPathFor`, `Increment` and `IncrementFor`. A path write is
+tried on a copy first, so a refusal leaves nothing behind.
 
 Clearing a key is always allowed. A guard that raises counts as a refusal and is
 reported.
 
 ## API
 
-### Server: shared keys
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`Replication.Set`](#replicationset) | `[Server]` | `()` | Publishes a shared key to all players. |
+| [`Replication.SetPath`](#replicationsetpath) | `[Server]` | `boolean` | Writes one nested field in a shared key. |
+| [`Replication.Increment`](#replicationincrement) | `[Server]` | `number?` | Adds to a numeric field in a shared key. |
+| [`Replication.Mutate`](#replicationmutate) | `[Server]` | `()` | Replaces a shared key via transform. |
+| [`Replication.SetFor`](#replicationsetfor) | `[Server]` | `()` | Publishes a private key to one player. |
+| [`Replication.SetPathFor`](#replicationsetpathfor) | `[Server]` | `boolean` | Writes one nested field for one player. |
+| [`Replication.IncrementFor`](#replicationincrementfor) | `[Server]` | `number?` | Adds to a numeric field for one player. |
+| [`Replication.MutateFor`](#replicationmutatefor) | `[Server]` | `()` | Replaces a player key via transform. |
+| [`Replication.GetFor`](#replicationgetfor) | `[Server]` | `T?` | Reads what one player sees under a key. |
+| [`Replication.SetValidator`](#replicationsetvalidator) | `[Server]` | `()` | Installs or removes a write validator. |
+| [`Replication.SetThrottle`](#replicationsetthrottle) | `[Server]` | `()` | Sets minimum seconds between key sends. |
+| [`Replication.Freeze`](#replicationfreeze) | `[Server]` | `()` | Pauses outgoing sends for a key. |
+| [`Replication.Unfreeze`](#replicationunfreeze) | `[Server]` | `()` | Resumes outgoing sends for a key. |
+| [`Replication.OnChanged`](#replicationonchanged) | `[Server]` | `ChangedSignal` | Returns a signal fired on key writes. |
+| [`Replication.GetStats`](#replicationgetstats) | `[Server]` | `Stats` | Returns cumulative message and key counts. |
+| [`Replication.Get`](#replicationget) | `[Server]` \| `[Client]` | `T?` | Reads a key or nested path locally. |
+| [`Replication.Subscribe`](#replicationsubscribe) | `[Client]` | `Subscription` | Subscribes to a key or nested path. |
+| [`Replication.WaitFor`](#replicationwaitfor) | `[Client]` | `(T?, boolean)` | Yields until a key or path has a value. |
 
-#### `Replication.Set`
+### `Replication.Set`
 
 `[Server]`
 
@@ -89,7 +106,7 @@ Nothing is sent at once. Pass `nil` to clear the key.
 
 Throws when the key is empty.
 
-#### `Replication.SetPath`
+### `Replication.SetPath`
 
 `[Server]`
 
@@ -104,7 +121,7 @@ function Replication.SetPath(key: string, path: string, value: any): boolean
 `boolean` - `false` when a step along the path is blocked by something that is
 not a table, or when the guard refused.
 
-#### `Replication.Increment`
+### `Replication.Increment`
 
 `[Server]`
 
@@ -119,7 +136,7 @@ function Replication.Increment(key: string, path: string, amount: number): numbe
 `number?` - The new value, or `nil` when the field holds something that is not a
 number, or the write was refused.
 
-#### `Replication.Mutate`
+### `Replication.Mutate`
 
 `[Server]`
 
@@ -133,9 +150,7 @@ A key with a validator hands the transform a copy, so a result the validator
 refuses leaves the published value as it was. A key without one hands over the
 published value itself. `MutateFor` behaves the same way.
 
-### Server: player keys
-
-#### `Replication.SetFor`
+### `Replication.SetFor`
 
 `[Server]`
 
@@ -149,7 +164,7 @@ Does nothing for a player who is not on this server. Works from the moment the
 player joins, including inside a `PlayerAdded` listener that runs before this
 module has heard of the join.
 
-#### `Replication.SetPathFor`
+### `Replication.SetPathFor`
 
 `[Server]`
 
@@ -164,7 +179,7 @@ function Replication.SetPathFor(player: Player, key: string, path: string, value
 `boolean` - `false` when the player is not here, the path is blocked, or the
 guard refused.
 
-#### `Replication.IncrementFor`
+### `Replication.IncrementFor`
 
 `[Server]`
 
@@ -174,7 +189,7 @@ Adds to a number inside a player's own key.
 function Replication.IncrementFor(player: Player, key: string, path: string, amount: number): number?
 ```
 
-#### `Replication.MutateFor`
+### `Replication.MutateFor`
 
 `[Server]`
 
@@ -184,7 +199,7 @@ Replaces one player's own key with whatever the given function returns.
 function Replication.MutateFor<T>(player: Player, key: string, transform: (current: T?) -> T)
 ```
 
-#### `Replication.GetFor`
+### `Replication.GetFor`
 
 `[Server]`
 
@@ -196,9 +211,7 @@ function Replication.GetFor<T>(player: Player, full: string): T?
 
 The published value itself, not a copy. Treat it as read only.
 
-### Server: control
-
-#### `Replication.SetValidator`
+### `Replication.SetValidator`
 
 `[Server]`
 
@@ -210,7 +223,7 @@ function Replication.SetValidator(key: string, validator: ((value: any) -> boole
 
 Pass `nil` to remove the guard.
 
-#### `Replication.SetThrottle`
+### `Replication.SetThrottle`
 
 `[Server]`
 
@@ -222,7 +235,7 @@ function Replication.SetThrottle(key: string, interval: number?)
 
 Pass `nil` to remove the limit.
 
-#### `Replication.Freeze`
+### `Replication.Freeze`
 
 `[Server]`
 
@@ -232,7 +245,7 @@ Stops sending a key while it is rearranged.
 function Replication.Freeze(key: string)
 ```
 
-#### `Replication.Unfreeze`
+### `Replication.Unfreeze`
 
 `[Server]`
 
@@ -242,7 +255,7 @@ Resumes a key that was held back.
 function Replication.Unfreeze(key: string)
 ```
 
-#### `Replication.OnChanged`
+### `Replication.OnChanged`
 
 `[Server]`
 
@@ -255,7 +268,7 @@ function Replication.OnChanged(key: string): Signal<(value: any, player: Player?
 Fires on every write, which is not the same as every change. The second argument
 is the owning player for a player key, and `nil` for a shared one.
 
-#### `Replication.GetStats`
+### `Replication.GetStats`
 
 `[Server]`
 
@@ -268,9 +281,7 @@ function Replication.GetStats(): { Messages: number, Keys: number }
 A snapshot, safe to keep. It does not follow later counting. Each key travels as
 its own call, so both fields count key updates sent.
 
-### Either side
-
-#### `Replication.Get`
+### `Replication.Get`
 
 `[Server]` | `[Client]`
 
@@ -283,9 +294,7 @@ function Replication.Get<T>(full: string): T?
 The held value itself, not a copy. On the client this reads the local view and
 never asks the server.
 
-### Client
-
-#### `Replication.Subscribe`
+### `Replication.Subscribe`
 
 `[Client]`
 
@@ -313,7 +322,7 @@ whenever anything in the key did.
 
 Throws when the key is empty or no callback is given.
 
-#### `Replication.WaitFor`
+### `Replication.WaitFor`
 
 `[Client]`
 
@@ -337,7 +346,6 @@ Giving up is reported through the second return, never raised.
 | :--- | ---: |
 | Time between messages | 0.1 seconds |
 | `WaitFor` default timeout | 10 seconds |
-| Wait for the server to register | 30 seconds |
 | Requests for a full view | 2 per second, per player |
 | Largest value one key carries | The server to client bounds of [`Types.Any`](/reference/net/#typesany) |
 | Reports of a key that could not be sent | 1 per 5 seconds, per player and key |

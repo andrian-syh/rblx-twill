@@ -7,14 +7,11 @@ description: Declarative checks for values that came from somewhere else
 local Schema = require("@game/ReplicatedStorage/Twill").Schema
 
 local ok, reason = Schema.Check(payload.Name, { "string", 1, 20 })
-
-if not ok then
-	return refuse(reason)
-end
+if not ok then return refuse(reason) end
 ```
 
-Nothing here raises. A value that does not match is a `false` answer, and so is a
-rule that is itself malformed.
+Nothing here raises. A value that does not match is a `false` answer, and so is
+a rule that is itself malformed.
 
 ## Rules
 
@@ -46,31 +43,31 @@ later entries constrain it.
 Any Roblox type name works as a kind: `Vector3`, `Color3`, `Instance`,
 `EnumItem`. Luau kinds are matched with `type`, and the rest with `typeof`.
 
-## What no number rule admits
+NaN and infinity fail every `number` and `integer` rule before any range is
+checked. Neither survives a DataStore, so a value heading to storage fails here
+rather than at the save.
 
-NaN and infinity fail every number and integer rule, before any range is
-considered. Neither survives a DataStore, so a value that reached a schema on its
-way to storage is refused here rather than at the save.
+## Objects and arrays
 
-## Objects check what they name
-
-An `object` rule checks the fields it lists and ignores the rest. It reads as a
-contract for what the caller uses, not a wall against everything else.
+An `object` rule checks the fields it lists and ignores extra keys. If extra
+fields must be refused, check them explicitly.
 
 ```luau
 { "object", { Coins = "number", Name = { "string", 1, 20 } } }
 ```
 
-A payload carrying extra fields passes. To refuse those, check them explicitly.
-
-Fields are checked in table order, which is not defined. A value failing two
-rules is reported against whichever was reached first.
-
-## Arrays must be arrays
+Fields are checked in table order, which is undefined. A value failing two rules
+reports whichever field was reached first.
 
 An `array` rule counts the table's entries and compares that count with its
 length. A table with a gap, or with any named key, is not an array and fails
-before its elements are looked at.
+before its elements are inspected.
+
+## Where Twill uses this
+
+[`Net.Handle`](/reference/net/#schema) applies a list of rules positionally to a
+remote's arguments, after the wire types have already guaranteed the argument
+types. Use it for shapes and ranges a wire type cannot express.
 
 ## API
 
@@ -103,18 +100,10 @@ function Schema.Check(value: any, rule: Rule): (boolean, string?)
 `string?` - Why it failed, naming the offending position.
 
 Checking stops at the first mismatch, so the reason names one position rather
-than listing every problem.
+than listing every problem. The position is `value` at the top level, and a path
+below it: `value.Coins`, `value.Items[3]`, `value.Stats.Wins`.
 
-### `Rule`
-
-```luau
-export type Rule = string | { [string]: any }
-```
-
-## Messages
-
-The position is `value` at the top level, and a path below it: `value.Coins`,
-`value.Items[3]`, `value.Stats.Wins`.
+**Messages**
 
 | Reason | Raised by |
 | :--- | :--- |
@@ -131,8 +120,8 @@ The position is `value` at the top level, and a path below it: `value.Coins`,
 | `value should be a table` | An `object` rule given something else. |
 | `value has an invalid rule` | The rule itself is malformed, including a bound that is not a number. |
 
-## Where Twill uses this
+### `Rule`
 
-[`Net.Handle`](/reference/net/#schema) applies a list of rules positionally to a
-remote's arguments, after the wire types have already guaranteed the argument
-types. Use it for shapes and ranges a wire type cannot express.
+```luau
+export type Rule = string | { [string]: any }
+```

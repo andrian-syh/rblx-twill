@@ -4,11 +4,10 @@ description: One listener for every unhandled error
 ---
 
 ```luau
-local Error = require("@game/ReplicatedStorage/Twill").Error
+local Twill = require("@game/ReplicatedStorage/Twill")
 
-local errors = Error.Install(Log.new("Unhandled"))
-
-Scope.Framework():Add(errors, "Destroy")
+local errors = Twill.Error.Install(Twill.Log.new("Unhandled"))
+Twill.Scope.Framework():Add(errors, "Destroy")
 ```
 
 `ScriptContext.Error` reports script failures as they happen, and this module
@@ -35,8 +34,11 @@ without carrying the whole stack.
 ## Webhook
 
 Passing a webhook URL posts each report there as well, as a JSON body with a
-`content` field, which is the shape a Discord webhook takes. A report is the
-script name, the message, and the trace, cut to 1900 characters.
+`content` field, which is the shape a Discord webhook takes. A report holds the
+script name, the message, and the trace.
+
+Reports longer than 1900 characters are cut cleanly between UTF-8 characters so
+multi-byte characters are never split.
 
 Discord refuses requests from Roblox game servers, so a Discord webhook given
 directly works only from Studio. `Install` warns when the URL names Discord.
@@ -49,12 +51,20 @@ broke, not to receive every instance of it.
 Posting happens only on the server. Installing with a webhook on the client is
 not an error, and nothing is posted.
 
-A failed post is reported through the same logger at `Warn` rather than raised,
-so an unreachable webhook does not itself become an error.
+If encoding the JSON body or posting the request fails, the failure is logged
+through the same logger at `Warn` instead of throwing. An unencodable payload
+or unreachable webhook does not become another script error.
 
 A webhook URL is a credential. Keep it in the server half, in
 `ServerScriptService.Twill` or your own server folder, never in
 `ReplicatedStorage`. Anything that can read it can post to the channel.
+
+## Deliberate errors
+
+This module catches failures nobody handled. For errors raised on purpose, call
+`logger:Error(...)`, or
+[`Log.SetErrorHandler`](/reference/log/#logseterrorhandler) to route all of them
+somewhere.
 
 ## API
 
@@ -101,13 +111,6 @@ function ObservabilityService.Init()
 	Twill.Scope.Framework():Add(errors, "Destroy")
 end
 ```
-
-## Deliberate errors
-
-This module catches failures nobody handled. For errors raised on purpose, call
-`logger:Error(...)`, or
-[`Log.SetErrorHandler`](/reference/log/#logseterrorhandler) to route all of them
-somewhere.
 
 ## Limits
 

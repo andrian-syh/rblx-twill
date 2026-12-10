@@ -7,16 +7,13 @@ description: Token bucket metering, per caller or per player, with reporting tha
 local Limit = require("@game/ReplicatedStorage/Twill").Limit
 
 local allowance = Limit.PerPlayer(10)
-
-if not allowance:Take(player) then
-	return
-end
+if not allowance:Take(player) then return end
 ```
 
 ## Token buckets
 
-A bucket refills at its rate and never holds more than its burst. It starts full,
-so the first call always passes.
+A bucket refills at its rate and never holds more than its burst. It starts
+full, so the first call always passes.
 
 A rate below one is a cooldown. `Limit.new(0.25)` permits one call every four
 seconds.
@@ -62,13 +59,31 @@ if refused then
 end
 ```
 
-The count covers everything since the last time it spoke, including the call that
-is speaking now. Between reports it answers `nil`.
+The count covers everything since the last time it spoke, including the current
+call. The first call for a key speaks immediately with `1`, and calls inside the
+interval return `nil`.
 
 Records are keyed the same way allowances are, so a player and a remote each get
 their own quiet period. A player's records are forgotten when they leave.
 
+## Where Twill uses this
+
+| Caller | What it meters |
+| :--- | :--- |
+| [`Net`](/reference/net/) | Calls per player per remote, and total bytes per player. |
+| `Net` | Refusal reports, once per five seconds per player and remote. |
+| [`Store`](/reference/store/) | Reports of a peer sending something unreadable. |
+
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Limit.new` | Server, Client | `Bucket` | Creates one allowance refilling at a rate. |
+| `Limit.PerPlayer` | Server, Client | `Allowance` | Creates a per-player allowance cleared on leave. |
+| `Limit.Throttle` | Server, Client | `Throttle` | Creates a rate-limited refusal counter. |
+| `Bucket:Take` | Server, Client | `boolean` | Spends tokens from a bucket. |
+| `Allowance:Take` | Server, Client | `boolean` | Spends one token from a player bucket. |
+| `Throttle` | Server, Client | `number?` | Reports suppressed count once per interval. |
 
 ### `Limit.new`
 
@@ -105,6 +120,13 @@ Creates an allowance per player, forgotten when that player leaves.
 ```luau
 function Limit.PerPlayer(rate: number, burst: number?): Allowance
 ```
+
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `rate` | `number` | Units earned back per second, per player. Must be above zero. |
+| `burst` | `number?` | Maximum burst per bucket. Defaults to `rate`, with a floor of one. |
 
 **Returns**
 
@@ -153,10 +175,15 @@ back.
 function Bucket:Take(amount: number?): boolean
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `amount` | `number?` | Units to spend. Defaults to one. |
+
 **Returns**
 
-`boolean` - `false` when there was not enough left to spend. One unit when the
-amount is left out.
+`boolean` - `false` when there was not enough left to spend.
 
 A cost larger than the burst can never be met.
 
@@ -169,6 +196,13 @@ Spends one unit of a player's allowance, with each key kept apart.
 ```luau
 function Allowance:Take(player: Player, key: any?): boolean
 ```
+
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Whose allowance to spend. |
+| `key` | `any?` | Optional bucket key. Defaults to one shared bucket per player. |
 
 **Returns**
 
@@ -185,10 +219,8 @@ type Throttle = (key: any, subKey: any?) -> number?
 Answers the number of calls since it last spoke, or `nil` while it is staying
 quiet.
 
-## Where Twill uses this
+## Limits
 
-| Caller | What it meters |
-| :--- | :--- |
-| [`Net`](/reference/net/) | Calls per player per remote, and total bytes per player. |
-| `Net` | Refusal reports, once per five seconds per player and remote. |
-| [`Store`](/reference/store/) | Reports of a peer sending something unreadable. |
+| Limit | Value |
+| :--- | ---: |
+| Minimum bucket burst | 1 token |

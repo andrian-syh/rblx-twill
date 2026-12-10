@@ -3,17 +3,29 @@ title: Check a project
 description: Run one script in the command bar to list where a place breaks the Weave rules
 ---
 
-The check reads the place open in Studio and lists each place a rule is broken,
-by rule number. Run it before a commit, and after a merge. It changes nothing.
+Run this read-only script in the Studio command bar before commits and after
+merges. It scans script placement and source text, then lists broken rules by
+number.
 
-It runs in the Studio command bar, because only the command bar and plugins can
-read the source of a script.
+Only the command bar and Studio plugins can read `Script.Source`.
+
+| Coverage | Rules | Method |
+| :--- | :--- | :--- |
+| Automated | R1 to R5, R12 | Command bar script below |
+| Manual review | R6 to R11 | Review checklist in `ServerScriptService/README` |
+| Excluded | Vendored code, `Actor`, `Tool`, `Loading` | Skipped by the script |
 
 ## Run it
 
 1. Open **View → Command Bar**.
 2. Paste the script below and press **Enter**.
 3. Read the **Output** window.
+
+A compliant place prints:
+
+```text
+Weave check: 0 finding(s)
+```
 
 ```luau
 local ServerScriptService = game:GetService("ServerScriptService")
@@ -163,15 +175,9 @@ end
 print(`Weave check: {#findings} finding(s)`)
 ```
 
-A place that follows the rules prints one line:
-
-```text
-Weave check: 0 finding(s)
-```
-
 ## Read a finding
 
-Each finding is a warning with the rule, the script, and what was found:
+Each finding warns with the rule ID, full instance path, and reason:
 
 ```text
 R4   ServerScriptService.Services.ShopService: reaches into Modules.Coin, which belongs to another feature
@@ -184,28 +190,23 @@ R4   ServerScriptService.Services.ShopService: reaches into Modules.Coin, which 
 | `Shared requires feature code` | [R3](/architecture/rules/#r3-shared-holds-no-state-and-requires-no-feature) | Move the module into the feature that needs it. |
 | `reaches into Modules.<Feature>` | [R4](/architecture/rules/#r4-reach-a-feature-through-its-entry) | Call a function on that feature's entry. |
 | `requires a sibling entry at load` | [R5](/architecture/rules/#r5-entries-never-require-each-other) | Fetch the entry in `Start`. |
-| `a script has children` and the other layout findings | [R12](/architecture/rules/#r12-the-layout-is-safe-for-every-sync-tool) | Move the child into a `Folder` beside the script, or rename. |
+| `a script has children` and other layout findings | [R12](/architecture/rules/#r12-the-layout-is-safe-for-every-sync-tool) | Move the child into a `Folder` beside the script, or rename. |
 
-## What it skips
+## Scope and limits
 
-- Everything under `Twill`, `Packages`, and `ServerPackages`, when those sit
-  directly in a service.
-- A script under an `Actor`, a `Tool`, or an instance named `Loading`.
+The script scans script text for structural patterns. It never executes code or
+traces variable ownership.
 
-## What it cannot see
-
-The check matches text. It finds a `require` written as a path, and it does not
-follow a path built at run time or kept in a variable. A comment that names
-`ServerStorage` in a replicated script is reported, because a comment and code
-look the same to it.
-
-It does not check R6 to R11. Whether one owner writes a field, and whether a
-connection has an owner, depend on what the code means. Those are for review:
-the [project README](/architecture/project-readme/) lists five questions to
-answer before a commit.
+- **Skipped.** Descendants of top-level `Twill`, `Packages`, and
+  `ServerPackages`, plus scripts under an `Actor`, a `Tool`, or `Loading`.
+- **Untracked.** Paths built at run time or stored in variables. Conversely, a
+  comment mentioning `ServerStorage` in replicated code triggers R2.
+- **Unchecked rules.** R6 to R11 depend on semantic ownership and lifetimes.
+  Check those against the five review questions in the
+  [project README](/architecture/project-readme/).
 
 ## Extend it
 
-To skip another vendored folder, add its name to `VENDOR`. To add a rule of your
-own, add a `report` call inside the loop, with a number outside R1 to R12 so it
-is never mistaken for a Weave rule.
+Add a vendored folder name to `VENDOR` to exclude it from scanning. To add a
+custom rule, insert a `report` call inside the loop using an ID outside R1 to
+R12.

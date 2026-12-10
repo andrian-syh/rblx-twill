@@ -3,19 +3,21 @@ title: Gate actions by rank
 description: Name your own permission levels, decide them on the server, and read them safely on both sides
 ---
 
-Sooner or later something in your game must be available to some players and not
-others: a moderator command, a tester-only door, an owner's panel. The mistake
-that follows is almost always the same one, which is deciding who may do it in
-the same place that draws the button.
+Feature gates fail when the same script that hides a button also decides
+whether the action is allowed. Twill splits those two checks through
+[`Authorization`](/reference/authorization/).
 
-Twill splits those two questions. A rank is decided once on the server and
-published as a read-only attribute. The client may read it to decide what to
-**show**. The server decides what is allowed, again, every time.
+The server decides a player's rank once on join and publishes it as a read-only
+attribute. A client reads that attribute to show or hide UI, and the server
+checks the rank again before running any action.
+
+Prerequisites: [`Lifecycle`](/reference/lifecycle/) for server boot and
+[`Net`](/reference/net/) if gating remote handlers.
 
 ## Name the levels
 
-Twill ships no rank names, because the levels a game needs are the game's own.
-Put yours in a shared module.
+Twill ships no rank names, because permission tiers belong to your game. Put
+yours in a shared module.
 
 ```luau title="ReplicatedStorage/Shared/Ranks"
 return table.freeze({
@@ -28,29 +30,25 @@ return table.freeze({
 })
 ```
 
-Higher means more.
-
-Numbering by tens costs nothing now and means a level can be inserted later
-without renumbering the ones around it, and without a stored rank suddenly
-meaning something else.
+Higher numbers grant higher access. Numbering by tens lets you insert a level
+later without renumbering existing ranks or changing what stored ranks mean.
 
 ## Decide them
 
-Once, on the server, during `Init`. Configuring twice is refused rather than
-allowed to change who is privileged while the server is running.
+Call `Authorization.Configure` once, on the server, during `Init`. Calling it a
+second time throws an error.
 
-```luau
+```luau title="ServerScriptService/Services/PermissionService"
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Twill = require("@game/ServerScriptService/Twill")
 local Ranks = require(ReplicatedStorage.Shared.Ranks)
 
 Twill.Authorization.Configure({
-	-- What everybody gets before anything else is known about them.
+	-- Default rank before any lookup finishes.
 	Default = Ranks.Player,
 
-	-- Answered immediately, with no web call, so these players hold their
-	-- rank from the moment they arrive.
+	-- Applied immediately with no web call.
 	Users = {
 		[123456] = Ranks.Owner,
 		[789012] = Ranks.Admin,
@@ -60,10 +58,19 @@ Twill.Authorization.Configure({
 
 ## Decide them from a group
 
-`Resolve` covers what a table cannot. It runs once per player, and it may yield,
-so the player holds the default rank until it returns.
+`Resolve` covers group checks and saved ranks. It runs once per player and may
+yield, so the player holds their `Users` entry or `Default` until it returns.
+
+:::caution[Distinguish "not a member" from "could not ask"]
+`InGroup` returns `false` both when a player is outside the group and when
+Roblox could not be reached. `GetGroupStanding` returns `nil` on a failed
+lookup and does not cache the failure. If a group outage should not demote
+moderators, call `GetGroupStanding` and check for `nil` explicitly.
+:::
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Authorization.Configure({
 	Default = Ranks.Player,
 	Users = { [123456] = Ranks.Owner },
@@ -77,30 +84,23 @@ Twill.Authorization.Configure({
 			return Ranks.Tester
 		end
 
-		-- Nil means "no opinion", so the answer falls back to Users and then
-		-- Default. Returning Ranks.Player here instead would override the
-		-- Users table and quietly demote your owner.
+		-- Returning nil keeps Users and Default intact. Returning Ranks.Player
+		-- here would overwrite the Users table and demote named owners.
 		return nil
 	end,
 })
 ```
 
-:::caution[Distinguish "not a member" from "could not ask"]
-`GetGroupStanding` answers `nil` when the group could not be reached, which is
-not the same as not being in it. A failed lookup is not remembered, so it is
-retried rather than settled wrongly. If a group outage should not silently
-demote your moderators, check for `nil` explicitly rather than treating it as a
-refusal.
-:::
-
 ## Enforce on the server
 
-This is the only place enforcement counts.
+Server checks are the only enforcement boundary. For remotes, set `MinimumRank`
+in `Net.Handle`:
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Net.Handle(Remotes.StartRound, onStartRound, {
-	-- Checked before the caller spends any of their rate allowance, so
-	-- someone without the rank cannot use the remote to exhaust anything.
+	-- Checked before rate allowances, so unauthorised callers burn no budget.
 	MinimumRank = Ranks.Moderator,
 
 	Reject = function()
@@ -109,22 +109,23 @@ Twill.Net.Handle(Remotes.StartRound, onStartRound, {
 })
 ```
 
-For anything that is not a remote, ask directly:
+For server-side actions outside a remote handler, check `AtLeast` directly:
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 if not Twill.Authorization.AtLeast(player, Ranks.Moderator) then
 	return
 end
 ```
 
-`GetRank` reads an attribute, so it is cheap enough to call at the point of the
-decision. Capturing a rank into a variable at the start of a long operation
-means acting on a rank the player may no longer hold.
+`GetRank` reads an attribute, so call it at the moment you decide. Storing a
+rank in a local variable before a yield risks acting on a stale rank.
 
 ## Read on the client
 
 The rank travels as a player attribute, so a controller reads it without a
-remote and without waiting.
+remote or a yield.
 
 ```luau title="ReplicatedStorage/Client/Controllers/AdminController"
 local Players = game:GetService("Players")
@@ -142,42 +143,47 @@ function AdminController.Start()
 		button.Visible = Twill.Authorization.AtLeast(player, Ranks.Moderator)
 	end
 
-	-- Draw once for the rank they already hold, since a rank decided before
-	-- this ran will never fire a change.
+	-- Apply the current rank first; OnChanged will not fire for an earlier set.
 	refresh()
 
-	-- Then follow it, because Resolve may still be running, and a rank can be
-	-- granted mid-session.
+	-- Follow future updates from Resolve or SetRank.
 	Twill.Scope.Framework():Connect(Twill.Authorization.OnChanged(player), refresh)
 end
 
 return AdminController
 ```
 
-A client can read that attribute but cannot write it. Hiding a button this way
-is safe. Trusting a client's claim about its own rank is not, which is why the
-server checks again.
+Clients can read the attribute but cannot replicate changes to it. Hiding a
+button on the client is safe; trusting a client claim about its rank is not.
 
 ## Promote at runtime
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Authorization.SetRank(player, Ranks.Tester)
 ```
 
-The attribute updates, `OnChanged` fires on both sides, and anything bound to it
-follows.
-
-This does not persist. Nothing is remembered, so they rejoin at whatever the
-usual decision gives them. To make a promotion permanent, write it to
-[`Data`](/reference/data/) and read it back in `Resolve`.
+The attribute updates and `OnChanged` fires on both sides. `SetRank` lasts for
+the current session only. To persist promotions, save them in
+[`Data`](/reference/data/)
+and read them back inside `Resolve`.
 
 ## Web quota
 
 Group lookups spend the server's HTTP budget. `GetGroupStanding` remembers its
-answer for the rest of a player's session and drops it through
-[`Scope.Player`](/reference/scope/), so asking repeatedly in `Resolve` costs one
-lookup.
+result for the player's session and cleans up via
+[`Scope.Player`](/reference/scope/), so calling it more than once in `Resolve`
+costs one lookup.
 
-Asking for every player at once still costs one lookup each. Resolve on join,
-which is what `Resolve` already does, rather than sweeping the server on a
-timer.
+Resolve group standing on join inside `Resolve` rather than polling all players
+on a timer.
+
+## Verify it works
+
+1. Start Play Solo in Studio with your user id in `Users` set to `Ranks.Owner`.
+2. Inspect `Players.<YourName>` in Explorer and confirm the `TwillRank`
+   attribute matches `Ranks.Owner`.
+3. Lower your rank to `Ranks.Guest` from the server command bar via `SetRank`,
+   confirm your client UI hides, and verify a remote guarded by `MinimumRank`
+   returns `"not allowed"`.

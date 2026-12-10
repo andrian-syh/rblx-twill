@@ -3,71 +3,72 @@ title: Filter player-written text
 description: Make anything one player typed safe to show another, and fail correctly when the filter is down
 ---
 
-The moment your game lets one player type something another player will read,
-you have taken on a moderation obligation that Roblox enforces. Most of the work
-is one function call. The part that goes wrong is what happens when that call
-fails, because the tempting fallback is the one that gets games taken down.
+Any text that one player writes and another player reads must pass through
+Roblox's text filter before display. Showing unfiltered player input risks
+moderation action against your experience. Use [`Filter`](/reference/filter/)
+to filter text once on submission and fail closed when the filter service is
+unavailable.
 
-## When this is required
+Applies to every custom text surface: pet names, guild names, signs, custom
+announcements, and trade notes. Roblox's default chat filters itself; custom UI
+does not.
 
-Any text one player wrote and another player sees has to go through Roblox's
-filter. This is not a style preference. A game that shows it unfiltered can be
-taken down.
-
-It applies to every surface you built yourself: pet names, guild names, signs,
-announcements, chat replacements, anything typed into a text box. The default
-chat is already filtered. Nothing you wrote is.
+Prerequisites: [`Net`](/reference/net/) for receiving input and
+[`Data`](/reference/data/) if you store the filtered text.
 
 ## Filter on submit
 
-```luau
+Filter text once when the player submits it, store the filtered string, and
+display that stored value. Avoid filtering again on every draw.
+
+```luau title="ServerScriptService/Services/PetNameService"
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Net.Handle(Remotes.RenamePet, function(player, petId, name)
-	-- Filtering yields, so everything after it has to assume time has passed.
+	-- Filtering yields; assume server state may change while it runs.
 	local shown = Twill.Filter.ForBroadcast(name, player.UserId)
 
 	if not shown then
 		return false, "could not check that name, try again"
 	end
 
-	-- Re-read after the yield rather than before it. The player may have left
-	-- while the filter was thinking, and their session is gone with them.
+	-- Read Data after the yield in case the player left mid-request.
 	local data = Twill.Data.Get(player)
 	if not data then
 		return false, "not ready"
 	end
 
-	-- Store the filtered text, never the text they submitted.
+	-- Store the filtered string, never the raw input.
 	data.Pets[petId].Name = shown
 
 	return true, shown
 end, {
 	Rate = 0.5,
 	Schema = { { "string", 1, 40 }, { "string", 1, 20 } },
-	Reject = function() return false, "slow down" end,
+	Reject = function()
+		return false, "slow down"
+	end,
 })
 ```
 
-Store the filtered result and display the stored result. Do not filter again on
-every draw.
-
 ## Handle failure correctly
 
-Every function in [`Filter`](/reference/filter/) answers `nil` when the filter
-cannot be reached. It never returns the text that went in.
+Every function in `Filter` returns `nil` (or `false` for `IsClean`) when the
+filter cannot be reached. It never returns the unfiltered string.
 
-```luau title="Do this"
+:::danger[Never fall back to raw input]
+Writing `ForBroadcast(text, userId) or text` turns a Roblox filter outage into
+an unfiltered broadcast. Always reject the submission when `shown` is `nil`.
+:::
+
+```luau title="Fail closed on nil"
+local Twill = require("@game/ServerScriptService/Twill")
+
 local shown = Twill.Filter.ForBroadcast(text, userId)
 if not shown then
-	return refuse("try again in a moment")
+	return false, "try again in a moment"
 end
 ```
-
-```luau title="Not this"
-local shown = Twill.Filter.ForBroadcast(text, userId) or text
-```
-
-The `or text` fallback looks like defensive programming and is the opposite of
-it. A filter outage becomes an unfiltered broadcast.
 
 ## Broadcast or per-user
 
@@ -76,27 +77,35 @@ it. A filter outage becomes an unfiltered broadcast.
 | `ForBroadcast` | One string safe for everybody. | One call. |
 | `ForUser` | Tailored to a single recipient. | One call per recipient. |
 
-`ForBroadcast` is what almost every use wants. Reach for `ForUser` only where
-the recipient genuinely matters, such as a direct message, and never in a loop
-over the whole server.
+Use `ForBroadcast` for shared labels such as pet names and signs. Use
+`ForUser` only for one-to-one messages, and avoid calling it in a loop over all
+players on the server.
 
 ## Refuse rather than mangle
 
-For a name, showing `#####` is worse than refusing.
+For names or titles, rejecting moderated text is cleaner than saving `#####`.
+`IsClean` returns `true` only when `ForBroadcast` returns the input unchanged,
+and returns `false` if the filter call fails.
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 if not Twill.Filter.IsClean(name, player.UserId) then
 	return false, "pick a different name"
 end
 ```
 
-`IsClean` returns `false` when the filter could not be reached, consistent with
-the rest of the module. That means a filter outage refuses the rename, which is
-the correct direction to fail.
-
 ## Budget
 
-The platform limits filtering per user, and the underlying calls spend the
-server's web quota. `Filter` adds no limit of its own.
+Roblox rate-limits text filtering per user and per server. `Filter` adds no
+separate limit, so filter once on submission, save the result, and reuse it.
 
-Filter once at submission. Store the result. Show the stored result.
+## Verify it works
+
+1. Publish to a private test place or run Team Test (Roblox's text filter is not
+   active in offline Studio Play Solo).
+2. Submit a clean name and confirm `RenamePet` returns `true` and stores the
+   filtered string in `data.Pets[petId].Name`.
+3. Submit an empty string and confirm `ForBroadcast` returns `""`, and test
+   `IsClean` with a blocked phrase to confirm it returns `false` and rejects the
+   change.

@@ -6,11 +6,8 @@ description: Exact whole numbers with no ceiling
 ```luau
 local BigNumber = require("@game/ReplicatedStorage/Twill").BigNumber
 
-data.Coins = BigNumber.new(1500)
-data.Coins = BigNumber.Add(data.Coins, BigNumber.new(250))
-
-print(BigNumber.Format(data.Coins))     --> 1.75K
-print(BigNumber.ToString(data.Coins))   --> 1750
+data.Coins = BigNumber.Add(BigNumber.new(1500), BigNumber.new(250))
+print(BigNumber.Format(data.Coins))   --> 1.75K
 ```
 
 Luau holds whole numbers exactly to about `9e15`. Past that it rounds, and a
@@ -32,8 +29,8 @@ The engine underneath is [AptInt](/reference/bundled-packages/). Nothing outside
 this module should reach for it directly, because the facade owns two details
 that make an arbitrary-precision integer survive a DataStore:
 
-1. The metatable is reattached for each operation. A metatable does not survive a
-   DataStore round-trip, and a value loaded back would otherwise be inert.
+1. The metatable is reattached for each operation. A metatable does not survive
+   a DataStore round-trip, and a value loaded back would otherwise be inert.
 2. Results are copied into fresh tables. AptInt can hand back one of its inputs
    or share limb arrays between values, and an array shared with saved player
    data would change it in a way nothing reports.
@@ -56,7 +53,31 @@ stores an ordinary number, and the game's next `BigNumber.Add` then reaches for
 `limbs` on something that has none. Digits too long for an ordinary number are
 promoted without the mark, since nothing else could have been meant.
 
+## Leaderstats
+
+A big number shows correctly in the player list and ranks nowhere. The list
+sorts by `IntValue` and `NumberValue` only, and no value object holds a big
+number as a number. [`Leaderstats`](/reference/leaderstats/) displays it
+formatted, which is the only way to show one at all.
+
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `BigNumber.new` | Server, Client | `BigNumber` | Builds a value from a number, digits, or nil. |
+| `BigNumber.is` | Server, Client | `boolean` | Checks if a value has `BigNumber` shape. |
+| `BigNumber.Add` | Server, Client | `BigNumber` | Returns the sum of two values. |
+| `BigNumber.Subtract` | Server, Client | `BigNumber` | Returns the difference of two values. |
+| `BigNumber.Multiply` | Server, Client | `BigNumber` | Returns the product of two values. |
+| `BigNumber.Divide` | Server, Client | `(BigNumber, BigNumber)` | Returns whole quotient and remainder. |
+| `BigNumber.Modulo` | Server, Client | `BigNumber` | Returns remainder after division. |
+| `BigNumber.Power` | Server, Client | `BigNumber` | Raises a value to a power. |
+| `BigNumber.LessThan` | Server, Client | `boolean` | Reports whether `left` is smaller. |
+| `BigNumber.Equals` | Server, Client | `boolean` | Reports whether two values match. |
+| `BigNumber.Compare` | Server, Client | `number` | Compares two values (`-1`, `0`, or `1`). |
+| `BigNumber.ToString` | Server, Client | `string` | Formats every digit as exact text. |
+| `BigNumber.ToNumber` | Server, Client | `number` | Converts to nearest Luau number. |
+| `BigNumber.Format` | Server, Client | `string` | Formats with abbreviated tier suffixes. |
 
 No function changes the amount an operand holds. Each returns a fresh value. An
 operand loaded without its metatable gets it back, which a DataStore ignores.
@@ -316,10 +337,3 @@ function BigNumber.Format(value: BigNumber, places: number?): string
 This is a call to [`Format.Digits`](/reference/format/#formatdigits), so a
 currency reads the same as every other number the game shortens, and does not
 change appearance the day it grows large enough to need this module.
-
-## Leaderstats
-
-A big number shows correctly in the player list and ranks nowhere. The list
-sorts by `IntValue` and `NumberValue` only, and no value object holds a big
-number as a number. [`Leaderstats`](/reference/leaderstats/) displays it
-formatted, which is the only way to show one at all.

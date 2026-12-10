@@ -10,25 +10,37 @@ Wallet.Configure({ Currencies = { Coins = {}, Gems = { Max = 100000 } } })
 local paid, reason = Wallet.Spend(player, "Coins", 250, "Shop")
 ```
 
-Wallet is a kit: a part of Twill for one kind of game feature rather than for
-every game. It ships inside Twill and loads only when you name it. It needs
-`Data` configured, and keeps each player's balances in their saved data.
+Wallet ships inside Twill and loads only when required. It requires
+[`Data`](/reference/data/) configured and keeps each player's balances in their
+saved data.
 
-## Where it lives
+## Currencies and ceilings
 
 | Half | Holds |
 | :--- | :--- |
-| `ReplicatedStorage.Twill.Kits.Wallet` | The client's reads of its own balances. |
-| `ServerScriptService.Twill.Kits.Wallet` | Every change, with `Balances` inside it. |
+| `ReplicatedStorage.Twill.Kits.Wallet` | Client reads of its own balances. |
+| `ServerScriptService.Twill.Kits.Wallet` | All mutations, with `Balances` inside it. |
 
-The kit declares no remotes. A client asks through a remote of your own, your
-handler decides whether the player may, and then calls the kit.
+The kit declares no remotes. A client asks through a remote of your own, and
+your server handler decides before calling the kit.
+
+| Currency | Balance is | Ceiling | Amounts taken |
+| :--- | :--- | :--- | :--- |
+| Ordinary | A whole number. | `Max`, or 2^53 when left out. | A whole number. |
+| `Big = true` | A [`BigNumber`](/reference/bignumber/), exact at any size. | `Max`, or none when left out. | A whole number, a string of digits, or a `BigNumber`. |
+
+2^53 is the largest whole number Luau holds exactly; past it, adding 1 changes
+nothing. Use `Big` for unbounded currencies, and see
+[Count past the number limit](/guides/unbounded-currency/) for display options.
+
+A saved number under a currency later marked `Big` still reads and turns into
+a `BigNumber` on its next change.
 
 ## Changes are whole or refused
 
-Every change checks itself against the player's live data before it is made. A
-change that cannot be made in full returns `false` and a reason, and the balance
-is left as it was.
+Every change checks itself against live data before writing. A change that
+cannot finish in full returns `false` and a reason, leaving the balance as it
+was.
 
 | Asked for | Result |
 | :--- | :--- |
@@ -37,8 +49,8 @@ is left as it was.
 | An amount that is zero, negative, fractional, or not a number | Refused. |
 | A currency that was not configured | Refused. |
 
-No call yields. To spend and grant together, make both inside
-[`Data.Transact`](/reference/data/#datatransact). A grant that fails undoes the
+No call yields. Spend and grant together inside
+[`Data.Transact`](/reference/data/#datatransact) so a failed grant undoes the
 spend:
 
 ```luau
@@ -48,26 +60,11 @@ local bought, reason = Data.Transact(player, function()
 end)
 ```
 
-## Ordinary and big currencies
+## Saved data, tracking, and trading
 
-| Currency | Balance is | Ceiling | Amounts taken |
-| :--- | :--- | :--- | :--- |
-| Ordinary | A whole number. | `Max`, or 2^53 when left out. | A whole number. |
-| `Big = true` | A [`BigNumber`](/reference/bignumber/), exact at any size. | `Max`, or none when left out. | A whole number, a string of digits, or a `BigNumber`. |
-
-2^53 is the largest whole number Luau holds exactly. Past it, adding 1 changes
-nothing, which is why an ordinary currency stops there. Use `Big` for a currency
-that grows without limit, and see
-[Unbounded currency](/guides/unbounded-currency/) for showing one.
-
-A number already saved under a currency that is later marked `Big` is still
-read, and becomes a `BigNumber` on its next change.
-
-## What is saved
-
-Balances are kept in the player's data under `Wallet`, one field per currency.
-A starting balance belongs in the template, which fills in whatever a returning
-player lacks:
+Balances live under `Wallet` in the player's data, one field per currency. Put
+starting balances in the template, list `Wallet` under `Replicate` for client
+reads, and pass `Wallet.Check` as `Validate`:
 
 ```luau
 Data.Configure({
@@ -78,27 +75,17 @@ Data.Configure({
 })
 ```
 
-List `Wallet` under `Replicate` to show a player their own balances. A currency
-that is no longer configured stays in the data untouched.
+A currency removed from configuration stays in saved data untouched.
 
-## Reasons and the economy dashboard
+`Add` and `Spend` take an optional `reason`. A currency with `Track = true`
+reports each committed earn and spend to the Roblox economy dashboard using
+that reason (defaulting to `Gameplay`). Standard reasons include `IAP`, `Shop`,
+`Gameplay`, `ContextualPurchase`, `TimedReward`, and `Onboarding`. `Set` and
+undone transactions are never reported; the dashboard tracks up to 5 currencies
+on published places only.
 
-`Add` and `Spend` take a reason. A currency marked `Track` reports each earn and
-spend that stays to the Roblox economy dashboard, as a source or a sink, with
-the reason as its transaction type. The dashboard groups by that type, so use
-the same few reasons throughout: `IAP`, `Shop`, `Gameplay`,
-`ContextualPurchase`, `TimedReward`, `Onboarding`, or text of your own. A change
-with no reason is reported as `Gameplay`.
-
-`Set` is never reported, and a change undone by `Data.Transact` is never
-reported. The dashboard takes up to 5 currencies, and receives events only from
-a published place.
-
-## Trading a currency
-
-`Wallet.Kind` describes a currency to the [Trade kit](/kits/trade/). A trade
-made through it keeps to the currency's ceiling, and a currency with
-`Tradeable = false` is never covered.
+`Wallet.Kind` describes a currency to the [Trade kit](/kits/trade/), honouring
+its ceiling and skipping currencies with `Tradeable = false`:
 
 ```luau
 Trade.Configure({
@@ -109,29 +96,50 @@ Trade.Configure({
 ## The client
 
 ```luau
-local Wallet = require(ReplicatedStorage.Twill).Kits.Wallet
+local Wallet = require("@game/ReplicatedStorage/Twill").Kits.Wallet
 
 Wallet.Observe("Coins", function(balance)
 	label.Text = tostring(balance)
 end, bag)
 ```
 
-The client half reads the copy that arrives with the player's replicated data.
-It changes nothing.
+The client half reads the copy arriving with the player's replicated data and
+changes nothing.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Wallet.Configure` | `[Server]` | nothing | Sets up currencies and ceilings. |
+| `Wallet.Add` | `[Server]` | `(boolean, string?)` | Adds to a balance. |
+| `Wallet.Spend` | `[Server]` | `(boolean, string?)` | Spends from a balance. |
+| `Wallet.Set` | `[Server]` | `(boolean, string?)` | Sets a balance outright. |
+| `Wallet.Transfer` | `[Server]` | `(boolean, string?)` | Moves currency between two players. |
+| `Wallet.Get` | `[Server]` | `Balance` | Reads a player's balance. |
+| `Wallet.Has` | `[Server]` | `boolean` | Checks if a balance covers an amount. |
+| `Wallet.Check` | `[Server]` | `(boolean, string?)` | Validates saved balances structure. |
+| `Wallet.Kind` | `[Server]` | `Kind` | Describes a currency to Trade. |
+| `Wallet.OnChanged` | `[Server]` | `Signal` | Fires when a change stays. |
+| `Wallet.Get` | `[Client]` | `any` | Reads this player's replicated balance. |
+| `Wallet.Observe` | `[Client]` | `any` | Subscribes to replicated balance changes. |
 
 ### `Wallet.Configure`
 
 `[Server]`
 
-Sets up the currencies. Call it once, after `Data.Configure`.
+Sets up the currencies once after `Data.Configure`.
 
 ```luau
 function Wallet.Configure(config: Config)
 ```
 
-`Currencies` is required and names each currency. Each takes:
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `config.Currencies` | `{ [string]: Definition }` | Required. Currency definitions keyed by name. |
+
+Each `Definition` accepts:
 
 | Field | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
@@ -141,8 +149,7 @@ function Wallet.Configure(config: Config)
 | `Track` | `boolean?` | `false` | Reports earns and spends to the economy dashboard. |
 
 Throws on a second call, before `Data` is configured, on more than 5 tracked
-currencies, and on a config that does not fit the table above. Nothing is
-changed by a config that throws.
+currencies, or on an invalid config. A failing call changes nothing.
 
 ### `Wallet.Add`
 
@@ -159,9 +166,9 @@ function Wallet.Add(player: Player, currency: string, amount: Amount, reason: st
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `player` | `Player` | Who earns it. |
-| `currency` | `string` | The currency, as it was configured. |
+| `currency` | `string` | The currency, as configured. |
 | `amount` | `Amount` | How much. |
-| `reason` | `string?` | Where it came from. |
+| `reason` | `string?` | Source tag for logs and economy analytics. |
 
 **Returns**
 
@@ -179,6 +186,15 @@ Spends from a player's balance.
 function Wallet.Spend(player: Player, currency: string, amount: Amount, reason: string?): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who pays. |
+| `currency` | `string` | The currency, as configured. |
+| `amount` | `Amount` | How much. |
+| `reason` | `string?` | Sink tag for logs and economy analytics. |
+
 **Returns**
 
 `boolean` - `true` when it was spent. `string?` - why it was not.
@@ -195,12 +211,20 @@ Sets a player's balance outright.
 function Wallet.Set(player: Player, currency: string, balance: Amount): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Whose balance changes. |
+| `currency` | `string` | The currency, as configured. |
+| `balance` | `Amount` | New balance. Zero is allowed. |
+
 **Returns**
 
 `boolean` - `true` when it was set. `string?` - why it was not.
 
-Zero is allowed. Use it for tools and migrations. A handler that passes a
-client's number to `Set` lets that client choose its own balance.
+Intended for tools and migrations. Never pass an unvalidated client number to
+`Set`.
 
 ### `Wallet.Transfer`
 
@@ -212,13 +236,22 @@ Moves a currency from one player to another on this server.
 function Wallet.Transfer(from: Player, to: Player, currency: string, amount: Amount): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `from` | `Player` | Sender. |
+| `to` | `Player` | Receiver. |
+| `currency` | `string` | The currency, as configured. |
+| `amount` | `Amount` | How much to move. |
+
 **Returns**
 
 `boolean` - `true` when it moved. `string?` - why it did not.
 
-Both balances change in one step, or neither does. The move is in memory until
-each player's data saves; call [`Data.SaveNow`](/reference/data/#datasavenow)
-for both where it must outlive a crash.
+Both balances change together or neither does. Call
+[`Data.SaveNow`](/reference/data/#datasavenow) for both players where the move
+must outlive a crash.
 
 ### `Wallet.Get`
 
@@ -230,10 +263,17 @@ Returns a player's balance of a currency.
 function Wallet.Get(player: Player, currency: string): Balance
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Whose balance to read. |
+| `currency` | `string` | The currency, as configured. |
+
 **Returns**
 
-`Balance` - a number, or a `BigNumber` for a big currency. 0 while their data is
-not loaded, and for a currency that was not configured.
+`Balance` - A number, or a `BigNumber` for a big currency. Returns `0` while
+data is not loaded or for an unknown currency.
 
 ### `Wallet.Has`
 
@@ -245,20 +285,38 @@ Reports whether a player's balance covers an amount.
 function Wallet.Has(player: Player, currency: string, amount: Amount): boolean
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who to check. |
+| `currency` | `string` | The currency, as configured. |
+| `amount` | `Amount` | Minimum required. |
+
+**Returns**
+
+`boolean` - `true` when the balance covers `amount`.
+
 ### `Wallet.Check`
 
 `[Server]`
 
-Reports whether saved balances are well formed.
+Reports whether saved balances match the kit's structure.
 
 ```luau
 function Wallet.Check(data: { [string]: any }): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `data` | `{ [string]: any }` | The player data table to validate. |
+
 **Returns**
 
-`boolean` - `true` when every balance is a whole number, zero or more.
-`string?` - the first thing wrong.
+`boolean` - `true` when every balance is a non-negative whole number.
+`string?` - the first fault.
 
 Pass it as `Validate` to `Data.Configure`, or call it from your own check.
 
@@ -272,7 +330,17 @@ Describes a currency to the Trade kit.
 function Wallet.Kind(currency: string): Kind
 ```
 
-Throws before `Configure`, and for a currency that was not configured.
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `currency` | `string` | The currency, as configured. |
+
+**Returns**
+
+`Kind` - A kind table for `Trade.Configure`.
+
+Throws before `Configure`, and for an unconfigured currency.
 
 ### `Wallet.OnChanged`
 
@@ -286,14 +354,14 @@ Wallet.OnChanged: Signal<(player: Player, change: Change) -> ()>
 
 | Field | Meaning |
 | :--- | :--- |
-| `Action` | `added`, `spent` or `set`. |
+| `Action` | `added`, `spent`, or `set`. |
 | `Currency` | The currency that changed. |
-| `Amount` | How much, as it was passed in. |
+| `Amount` | How much, as passed in. |
 | `Balance` | The balance afterwards. |
 | `Reason` | The reason given, or `Transfer` for a transfer. |
 
-A change made inside `Data.Transact` is announced once the transaction is kept,
-and never when it is undone. A trade made through the kind announces nothing.
+Changes inside `Data.Transact` fire once the transaction commits, never when
+undone. Trades through `Wallet.Kind` fire `Trade.OnCompleted` instead.
 
 ### Client calls
 
@@ -301,7 +369,7 @@ and never when it is undone. A trade made through the kind announces nothing.
 
 | Call | Returns |
 | :--- | :--- |
-| `Wallet.Get(currency)` | This player's balance. 0 before anything arrived. |
+| `Wallet.Get(currency)` | This player's balance. `0` before anything arrived. |
 | `Wallet.Observe(currency, callback, owner?)` | A subscription. The callback runs on every change. |
 
 Each is refused on the server, where `Twill.Kits.Wallet` is the server half.

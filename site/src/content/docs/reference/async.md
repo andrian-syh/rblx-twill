@@ -13,8 +13,8 @@ local fetched, body = Async.Retry(HttpService.GetAsync, { Attempts = 3 }, HttpSe
 ## Answers, not promises
 
 Every function yields the calling thread and returns plain values, in the shape
-`pcall` uses: `true` and the results, or `false` and a reason. Nothing is chained
-and nothing has to be awaited later.
+`pcall` uses: `true` and the results, or `false` and a reason. Nothing is
+chained and nothing has to be awaited later.
 
 A reason is the error the call raised, or one of two values on the module:
 
@@ -113,7 +113,8 @@ function Async.Retry(callback: (...any) -> ...any, options: RetryOptions?, ...: 
 
 `...any` - What that try returned, or the last error, or `Async.Cancelled`.
 
-Yields. Throws on a callback that is not a function, and on options out of range.
+Yields. Throws on a callback that is not a function, and on options out of
+range.
 
 Each wait is longer than the one before and spread at random between half and
 all of its length, so many servers retrying together do not return together.

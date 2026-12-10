@@ -3,49 +3,47 @@ title: Teleport
 description: Players sent between servers in groups, with carried data kept off the client
 ---
 
-**Server only.** Requiring this from a client fails at the require, naming the
-module.
-
 ```luau
-local Teleport = require("@game/ServerScriptService/Twill").Teleport
+local Teleport = require("@game/ServerScriptService/Twill/Teleport")
 
 local sent, code = Teleport.Send(ARENA_PLACE, squad, { Reserve = true, Data = { Mode = "ranked" } })
 local data, reason = Teleport.Receive(player)
 ```
 
-## Data that never passes through the client
+**Server only.** Requiring this from a client fails at the require.
 
-Teleport data travels through the client, so a player can read it and may be
-able to change it. `Teleport` keeps carried data in a memory store instead,
-through [`Shared`](/reference/shared/), under each player's user id. The client
+## Data kept off the client
+
+Standard Roblox teleport data travels through the client, so players can read
+or tamper with it. `Teleport` stores carried data in a memory store through
+[`Shared`](/reference/shared/) under each player's user id instead. The client
 carries only a ticket signed by [`Token`](/reference/token/), and the arriving
-server checks the ticket before handing the data over, once.
+server verifies the ticket and consumes the data once.
 
 Every place that sends or receives data needs `Token` configured with the same
-secret. Carried data is kept for 600 seconds; a player who arrives later arrives
-with nothing.
+secret. Carried data expires after 600 seconds; a player arriving later
+receives nothing.
 
 ## Groups and parties
 
-`Send` splits a group into calls of 50, the most one call can carry. With
-`Reserve = true`, it reserves one server first and sends every call there, so a
-group larger than one call stays together.
+`Send` splits players into batches of 50, the maximum per call. With
+`Reserve = true`, it reserves one server first and sends every batch there so
+groups larger than 50 stay together.
 
-`Party = true` also sends everyone on this server who shares a party with a
-player being sent.
+`Party = true` includes everyone on the current server who shares a `PartyId`
+with any listed player.
 
 ## Retries
 
-A call that raises is tried again, up to 5 attempts in all, about a second
-apart, unless the error shows the call itself was wrong.
+Failed `TeleportAsync` or `ReserveServerAsync` calls retry up to 5 attempts,
+spaced 1 second apart, unless the error indicates invalid arguments.
 
-A player the platform turns down on the way out is tried again when the reason
-is one that waiting can fix: after 15 seconds for `Flooded`, after 1 second for
-`Failure`, up to 5 attempts in all. Any other reason, or running out of tries, fires
-`OnFailed`. A teleport that `Teleport` did not start is left to whoever started
-it.
+A player turned down by `TeleportInitFailed` retries when waiting can resolve
+the failure: 15 seconds after `Flooded` or 1 second after `Failure`, up to 5
+attempts total. Other failures or exhausted retries fire `OnFailed`. Teleports
+started outside this module are ignored.
 
-Studio cannot teleport, so a send there fails.
+Studio cannot teleport, so `Send` fails there.
 
 ## API
 
@@ -53,7 +51,7 @@ Studio cannot teleport, so a send there fails.
 
 `[Server]`
 
-Sends players to a place, with anything they carry.
+Sends players to a place with optional carried data.
 
 ```luau
 function Teleport.Send(placeId: number, players: { Player }, options: Options?): (boolean, string?)
@@ -63,39 +61,39 @@ function Teleport.Send(placeId: number, players: { Player }, options: Options?):
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `placeId` | `number` | Where they go. |
-| `players` | `{ Player }` | Who goes. Anyone who already left is skipped. |
-| `options` | `Options?` | Data to carry, which server, and whether parties come along. |
+| `placeId` | `number` | Destination place id. |
+| `players` | `{ Player }` | Players to send. Players who already left are skipped. |
+| `options` | `Options?` | Carried data, target server, and party inclusion. |
 
 **Returns**
 
-`boolean` - `true` when every call was accepted. The platform may still turn a
-player down afterwards, which `OnFailed` reports.
+`boolean` - `true` when every call was accepted. `OnFailed` reports players
+rejected afterwards.
 
-`string?` - The access code of the server reserved for them, or why nothing was
-sent.
+`string?` - The reserved server access code when `Reserve = true`, or a
+failure reason when `false`.
 
-Yields. Throws on a place id that is not a whole number above zero, on a list
-that holds anything but players, on two destinations at once, and on `Data`
-when `Token` is not configured.
+Yields. Throws on a non-positive or fractional `placeId`, a list containing
+non-players, conflicting destination options, or `Data` passed before
+`Token` is configured.
 
 ### `Options`
 
 | Field | Type | Meaning |
 | :--- | :--- | :--- |
-| `Data` | `any?` | What each player carries. Anything a memory store can hold. |
+| `Data` | `any?` | Carried payload. Must fit in a memory store. |
 | `Reserve` | `boolean?` | Reserve one server and send everyone there. |
-| `AccessCode` | `string?` | Send to a server reserved earlier. |
-| `ServerId` | `string?` | Send to one running server. |
-| `Party` | `boolean?` | Also send everyone here who shares a party with them. |
+| `AccessCode` | `string?` | Send to a previously reserved server. |
+| `ServerId` | `string?` | Send to a specific running server instance. |
+| `Party` | `boolean?` | Include server-mates sharing a party with any listed player. |
 
-At most one of `Reserve`, `AccessCode` and `ServerId`.
+Specify at most one of `Reserve`, `AccessCode`, and `ServerId`.
 
 ### `Teleport.Receive`
 
 `[Server]`
 
-Hands over the data a player carried here. Call it after they arrive.
+Reads and removes the data a player carried to this server. Call after arrival.
 
 ```luau
 function Teleport.Receive(player: Player): (any, Reason?)
@@ -103,14 +101,13 @@ function Teleport.Receive(player: Player): (any, Reason?)
 
 **Returns**
 
-`any` - What they carried, or `nil`.
+`any` - The carried data, or `nil`.
 
-`Reason?` - Why there is nothing: `"none"`, `"malformed"`, `"forged"`,
-`"expired"`, `"wrong audience"`, `"missing"`, `"unreachable"` or `"taken"`.
-Yields.
+`Reason?` - Refusal reason: `"none"`, `"malformed"`, `"forged"`, `"expired"`,
+`"wrong audience"`, `"missing"`, `"unreachable"`, or `"taken"`. Yields.
 
-A second call for the same player answers `"taken"`. After `"unreachable"`,
-calling again tries again.
+A second call for the same player returns `"taken"`. After `"unreachable"`,
+calling again retries the memory store read.
 
 ### `Teleport.OnFailed`
 

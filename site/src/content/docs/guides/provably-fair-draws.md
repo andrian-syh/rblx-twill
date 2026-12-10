@@ -3,44 +3,43 @@ title: Run a draw a player can audit
 description: Use a cryptographic generator for anything valuable, and publish a commitment so an outcome can be checked afterwards
 ---
 
-The moment a draw decides something a player paid for, two claims are being
-made: that the odds are what you said, and that you did not reroll a result you
-did not like. Neither is visible from the outside, and "trust us" stops working
-at exactly the point it starts mattering.
+When a draw decides a paid reward, players ask two questions: whether the odds
+matched what you advertised, and whether you rerolled an outcome behind the
+scenes. Use [`Random`](/reference/random/) for unpredictable server-side draws
+and publish a round commitment beforehand so anyone can verify the result after
+reveal.
 
-A commitment turns the second claim into something anyone can check, without
-seeing your code and without taking your word for it.
+Prerequisites: [`Replication`](/reference/replication/) for publishing
+commitments and revealed seeds, plus [`Chance`](/reference/chance/) if your
+table uses weighted odds.
 
 ## Use the right generator
 
-```luau
+```luau title="ServerScriptService/Services/CrateService"
+local Twill = require("@game/ServerScriptService/Twill")
+
 local prize = Twill.Random.Pick(lootTable)
 local code = Twill.Random.Id(16)
 ```
 
-Every draw comes from a cryptographic generator, so knowing every earlier result
-says nothing about the next one.
+`Random` draws from a cryptographic generator, so past outcomes reveal nothing
+about future draws. `math.random` is predictable from observed outputs and fits
+cosmetic variety rather than paid crates or rare drops.
 
-`math.random` does not have that property. A player who watches enough outcomes
-can predict the rest, and for a crate opening that is worth real money, some of
-them will.
-
-Reach for `Twill.Random` for anything a player would care about the outcome of.
-`math.random` is fine for cosmetic variety.
-
-**Server only**, because an outcome a client can draw is an outcome it can
-choose.
+`Random` is server only, because an outcome drawn on a client can be chosen by
+that client.
 
 ## Publish a commitment first
 
-A commitment proves the result was fixed before it was announced.
+A commitment proves the seed existed before the draw ran.
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 function CrateService.OpenCrate(player)
 	local round = Twill.Random.Commit()
 
-	-- Published before anything is drawn. This is the whole proof: the seed
-	-- behind it already existed, so the outcome cannot be chosen afterwards.
+	-- Publish Commitment before drawing so the seed cannot change later.
 	Twill.Replication.SetFor(player, "Crate", {
 		Commitment = round.Commitment,
 	})
@@ -48,8 +47,7 @@ function CrateService.OpenCrate(player)
 	local prize = round:Pick(lootTable)
 	grant(player, prize)
 
-	-- Only now is the seed safe to publish. Revealing it any earlier tells
-	-- the player what is coming.
+	-- Reveal the seed only after the draw and grant finish.
 	Twill.Replication.SetFor(player, "Crate", {
 		Commitment = round.Commitment,
 		Prize = prize,
@@ -58,42 +56,35 @@ function CrateService.OpenCrate(player)
 end
 ```
 
-The player receives the commitment before anything is drawn, and the seed
-afterwards. Anyone can then check that the seed produces that commitment, and
-replay the draw.
-
 ## Let them check it
 
+:::caution[Replay in the same order]
+A round's draw stream is ordered. If the original round drew an integer and then
+picked from a list, `Replay` must call `Int` and `Pick` in the exact same order
+with the exact same arguments, or the reproduced result will differ.
+:::
+
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 local matches = Twill.Random.Verify(commitment, seed)
 
 local replay = Twill.Random.Replay(seed)
 local prize = replay:Pick(lootTable)
 ```
 
-Draws are keyed Blake3 over the seed, so any implementation of Blake3 reproduces
-them. A player does not have to trust your code, or run it.
-
-:::caution[Replay in the same order]
-The stream is ordered. If the original round drew an integer and then picked
-from a list, the replay must do the same, in the same order, with the same
-arguments.
-
-A mismatched replay fails for a reason that has nothing to do with honesty.
-:::
+Draws use keyed Blake3 over the seed, so any Blake3 implementation reproduces
+the same sequence without trusting your server code.
 
 ## Publish the loot table too
 
-A commitment proves the draw was not rerolled. It proves nothing about what was
-in the list.
-
-If the point is to be auditable, the table has to be visible and stable. Publish
-it, version it, and do not change it mid-round.
+A commitment proves the draw was not rerolled; it does not prove what items
+were in `lootTable`. Publish the table, version it, and keep it fixed while a
+round is active.
 
 :::caution[`Random.Shuffle` reorders in place]
-Shuffling the loot table itself permanently rearranges it for every later
-reader, and a published table that quietly changes order is no longer the table
-you published. Shuffle a copy:
+Shuffling `lootTable` directly mutates the array for every later reader and
+invalidates published indices. Shuffle a copy instead:
 
 ```luau
 local order = Twill.Random.Shuffle(table.clone(lootTable))
@@ -102,17 +93,19 @@ local order = Twill.Random.Shuffle(table.clone(lootTable))
 
 ## Generate a secret
 
-```luau
-Twill.Token.Configure({ Secret = Twill.Random.Id(64) })
-```
-
 :::danger[Do not generate the secret at startup]
-A secret generated at boot is different on every server and after every restart,
-which invalidates every token already issued.
-
-Generate it once, by hand, and paste it into a server-side module. See
-[`Token`](/reference/token/#the-secret).
+Calling `Random.Id(64)` during boot creates a different secret on every server
+and restart, which invalidates every issued token. Run `Twill.Random.Id(64)`
+once in the command bar and paste the output into a `ServerScriptService`
+module. See [`Token`](/reference/token/#secrets-and-format).
 :::
+
+```luau title="ServerScriptService/Secrets"
+-- Generated once via Twill.Random.Id(64) in the command bar.
+return {
+	TokenSecret = "replace-with-your-64-character-secret-from-Random-Id",
+}
+```
 
 ## Ranges
 
@@ -120,18 +113,18 @@ Generate it once, by hand, and paste it into a server-side module. See
 local roll = Twill.Random.Int(1, 100)
 ```
 
-Inclusive at both ends. `Random.Int(5, 5)` is legal and returns 5.
-
-The span must fit in 32 bits. That is far past any loot table, and it is what
-keeps the draw unbiased, which a wider span could not be from a single word.
+Both bounds are inclusive, so `Random.Int(5, 5)` returns `5`. The span
+`max - min + 1` must fit in 32 bits (`4294967296` values) so rejection sampling
+stays unbiased.
 
 ## Weighted odds
 
-[`Chance`](/reference/chance/) holds tables where some entries are likelier than
-others, and it takes a round directly, so a weighted draw is audited exactly the
-way an even one is.
+[`Chance`](/reference/chance/) accepts a `Random` round directly, so weighted
+draws are auditable in the same way as uniform draws:
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 local round = Twill.Random.Commit()
 announce(round.Commitment)
 
@@ -144,9 +137,17 @@ local prize = pool:Next(playerLuck)
 announce(round:Reveal())
 ```
 
-`Random.Replay(seed)` then reproduces that prize, as long as the draws are taken
-in the same order.
+`Random.Replay(seed)` reproduces `prize` when items are added in the same order
+and `pool:Next(playerLuck)` runs at the same point in the stream.
 
-Where the draw is sold, the odds have to be disclosed before the purchase, and
-so does the effect of anything sold that improves them. `Pool:GetProbabilities`
-answers both, at any luck.
+Where a draw is sold, disclose the odds before purchase along with the effect of
+any luck modifier. Calling `pool:GetProbabilities(playerLuck)` returns the
+exact probability of every item at any luck value.
+
+## Verify it works
+
+1. Run one `Commit()` round in the server command bar, save `round.Commitment`,
+   call `round:Pick(lootTable)`, and call `round:Reveal()`.
+2. Confirm `Twill.Random.Verify(commitment, seed)` returns `true`.
+3. Confirm `Twill.Random.Replay(seed):Pick(lootTable)` returns the same item as
+   the original round.

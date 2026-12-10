@@ -4,9 +4,10 @@ description: Values moved over time, every one of them on a single loop
 ---
 
 ```luau
-Twill.Tween.Play(gui, { Position = UDim2.fromScale(0.5, 0.5) }, { Time = 0.4 })
+local Tween = require("@game/ReplicatedStorage/Twill").Tween
 
-local door = Twill.Tween.new(model, { Pivot = openCFrame }, { Time = 1 }, bag)
+Tween.Play(gui, { Position = UDim2.fromScale(0.5, 0.5) }, { Time = 0.4 })
+local door = Tween.new(model, { Pivot = openCFrame }, { Time = 1 }, bag)
 door:Play()
 ```
 
@@ -34,8 +35,8 @@ property, so `Scale` on a `UIScale` or a `SpecialMesh` moves like
 Nine types can be moved: `number`, `boolean`, `Vector2`, `Vector3`, `UDim`,
 `UDim2`, `CFrame`, `Color3`, and `NumberRange`.
 
-A plain table works as a target too, which is what makes a tween testable
-without a DataModel and what lets you drive a number nothing on screen owns yet.
+A plain table works as a target too, which makes a tween testable without a
+DataModel and lets you drive a number nothing on screen owns yet.
 
 ```luau
 local counter = { Coins = 0 }
@@ -43,36 +44,30 @@ local counter = { Coins = 0 }
 Twill.Tween.Play(counter, { Coins = 500 }, { Time = 2 })
 ```
 
-## Curves the engine cannot draw
-
-A destination given as an array of two or three values is a curve through
-control points rather than a straight line.
+A destination given as an array of two or three values is a Bezier curve through
+control points rather than a straight line. The first entry is the destination,
+and the rest are control points: one for a quadratic Bezier, two for a cubic.
+`Vector2`, `Vector3`, `UDim2`, and `CFrame` can be curved; all other types move
+straight.
 
 ```luau
-Twill.Tween.Play(part, {
+Tween.Play(part, {
 	Position = { finish, controlOne, controlTwo },
 }, { Time = 1.5 })
 ```
 
-The first entry is where it ends and the rest are leaned towards on the way, a
-quadratic Bezier with one and a cubic with two. `Vector2`, `Vector3`, `UDim2`
-and `CFrame` can be curved; everything else travels straight.
+`Color3` values interpolate through Oklab rather than raw RGB channels, so blue
+reaching yellow passes through green instead of grey. Out-of-gamut channels are
+clamped back into screen range.
 
-## Colour crosses where the eye reads it
-
-A `Color3` is interpolated through Oklab rather than through raw RGB channels,
-so a blue reaching a yellow passes through the greens a person expects instead
-of sagging through grey. Channels outside what a screen shows are brought back
-to what it does. Nothing is asked of you for this.
-
-## A property belongs to one tween
+## Property ownership
 
 Starting a tween takes every property it moves away from whoever held it, and
 the older tween is cancelled rather than left fighting for the same field.
 
 ```luau
-local slow = Twill.Tween.new(gui, { Position = there }, { Time = 4 })
-local fast = Twill.Tween.new(gui, { Position = elsewhere }, { Time = 0.2 })
+local slow = Tween.new(gui, { Position = there }, { Time = 4 })
+local fast = Tween.new(gui, { Position = elsewhere }, { Time = 0.2 })
 
 slow:Play()
 fast:Play()   -- slow is cancelled, and Position is now fast's
@@ -81,13 +76,13 @@ fast:Play()   -- slow is cancelled, and Position is now fast's
 This is per property and per target, so two tweens moving different fields of
 the same instance never disturb each other.
 
-## The server replicates every frame
+## Server replication
 
 Tweening an `Instance` on the server sends every frame of it to every client,
 and Twill refuses it rather than letting that cost arrive unannounced.
 
 ```luau
-Twill.Tween.Play(part, { Transparency = 1 }, { AllowServer = true })
+Tween.Play(part, { Transparency = 1 }, { AllowServer = true })
 ```
 
 Tween on the client where you can. Pass `AllowServer` when the replication is
@@ -95,21 +90,42 @@ the point, which it is for a door every player has to agree about. The guard is
 about replication, so tweening a plain table on the server is ordinary and is
 never refused.
 
-## Cleanup
+## Lifetimes and scope
 
 A tween belongs to the bag given as its last argument, and to the framework's
 own bag when that is left out, so nothing here is ever left running with no
 owner.
 
 ```luau
-Twill.Tween.new(gui, { Position = there }, { Time = 1 }, Twill.Scope.Player(player))
+Tween.new(gui, { Position = there }, { Time = 1 }, Twill.Scope.Player(player))
 ```
 
 A tween whose target instance is destroyed ends itself and reports `gone`.
-`Tween.Play` tidies itself away once it stops, which is what makes it safe to
-call and forget.
+`Tween.Play` tidies itself away once it stops, which makes it safe to call and
+forget.
+
+A tween does not replicate and does not sequence. Making every player agree
+about a moving door is a job for [Net](/reference/net/) and
+[Replication](/reference/replication/), which send the decision rather than the
+frames. Chaining uses `Completed:Connect` explicitly.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Tween.new` | Server, Client | `Tween` | Builds a tween ready to play. |
+| `Tween.Play` | Server, Client | `Tween` | Builds, plays, and cleans up on stop. |
+| `Options` | Server, Client | type | Timing, easing, repeat, rate, server options. |
+| `Tween:Play` | Server, Client | `Tween` | Starts or resumes the tween. |
+| `Tween:Pause` | Server, Client | `Tween` | Pauses without resetting progress. |
+| `Tween:Cancel` | Server, Client | `Tween` | Stops and fires `Stopped("cancelled")`. |
+| `Tween:Reset` | Server, Client | `Tween` | Stops, restores start values, fires `Stopped`. |
+| `Tween:IsPlaying` | Server, Client | `boolean` | Reports whether tween is currently playing. |
+| `Tween:Destroy` | Server, Client | none | Stops and releases all resources. |
+| `Tween.Completed` | Server, Client | `Signal` | Fires on finishing the last round. |
+| `Tween.Stopped` | Server, Client | `Signal` | Fires on `cancelled`, `gone`, or `faulted`. |
+| `Tween.Active` | Server, Client | `number` | Counts currently playing tweens. |
+| `Tween.Is` | Server, Client | `boolean` | Reports whether a value is a `Tween`. |
 
 ### `Tween.new`
 
@@ -144,11 +160,11 @@ destroyed, or until an `Instance` target is destroyed. A table target never is,
 so code that builds tweens on tables in a loop passes an owner or calls
 `Destroy`. `Tween.Play` lets itself go when it finishes.
 
-Throws when the target is neither an `Instance` nor a table, when no values were
-given, when a name is unknown, unwritable, or given the wrong type, when any
-part of a value or control point is not finite, when a model's `Scale` would end
-at zero or below, and when a server was asked to tween an `Instance` without
-`AllowServer`.
+Throws when the target is neither an `Instance` nor a table, when no values are
+given, or when a server tweens an `Instance` without `AllowServer`. Throws when
+a name is unknown, unwritable, or given the wrong type, or when a model's
+`Scale` would end at zero or below. Also throws when any part of a value or
+control point is not finite.
 
 Every destination is checked and every write is tried once at the starting value
 while the tween is built, so a tween that would fail fails here rather than
@@ -343,16 +359,6 @@ Answers whether a value is one of these tweens.
 ```luau
 function Tween.Is(value: any): boolean
 ```
-
-## What this is not
-
-It does not replicate. A tween played on one client is that client's, and making
-every player agree about a moving door is a job for [Net](/reference/net/) and
-[Replication](/reference/replication/), which do it by sending the decision
-rather than the frames.
-
-It does not sequence. Chaining is `Completed:Connect`, and that stays explicit
-rather than becoming a timeline format to learn.
 
 ## Limits
 

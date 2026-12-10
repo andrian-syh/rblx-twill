@@ -1,0 +1,164 @@
+---
+title: Data and sessions
+description: Why Store uses session envelopes and load counters, how Data isolates migrations and transactions, and how shutdown persists keys
+---
+
+import DataStoreFlowDiagram from '../../../components/diagrams/DataStoreFlowDiagram.astro';
+
+`Data` layers schema versions, templates, branches, and transactions over
+`Store`, while `Store` owns DataStore locking, retries, mail queues, and
+shutdown flushing. See [`Data`](/reference/data/) and
+[`Store`](/reference/store/) for their API references.
+
+<DataStoreFlowDiagram />
+
+## Session envelopes and load counters
+
+Every key managed by `Store` carries an envelope containing `Format`, `Data`,
+`Meta`, `Mail`, `Users`, and `Marks`. Separating bookkeeping from payload solves
+two problems at once:
+
+1. **Ownership uses a server mark and a monotonic load counter.** `Meta.Session`
+   stores `{ Place, Job, Id }` for the holding server, and `Meta.Loads`
+   increments each time a session claims or re-claims the key. A server that
+   freezes during a long stall still holds its `Place` and `Job` mark when it
+   wakes up. Checking `Meta.Loads == held.Loads` inside every `UpdateAsync`
+   transform guarantees a stalled server cannot overwrite whoever took over in
+   its absence; the write aborts and fires `OnSessionEnd`.
+2. **Metadata stays uncompressed.** When `Compress = true`, `Envelope.Write`
+   compresses only `Data`, leaving `Meta`, `Mail`, `Users`, and `Marks` plain.
+   `UpdateAsync` transforms (`Envelope.Peek`) can verify locks or append
+   cross-server mail without spending CPU decoding the payload.
+
+### Wait, steal, and same-server re-entry
+
+When `StartSessionAsync` finds another server's mark on `Meta.Session`, it
+registers its own mark in `Meta.Claim`, nudges the current holder to release
+via `Shared`, and polls (`5` seconds before the second read, then every
+`10` seconds). It takes the key only if its own claim is still standing after
+`StealAfter` (`40` seconds), or at once if `AssumeDead` (`630` seconds) has
+passed since `Meta.Updated`. If another server overwrote `Meta.Claim`, the
+first contender waits instead of two servers both claiming ownership.
+
+If a player disconnects during storage trouble and rejoins the same server
+before their previous handle finishes releasing, `StartSessionAsync` detects
+`prior.Loads == stored.Meta.Loads - 1` and copies `prior.Data` into the new
+handle so unsaved in-memory progress carries forward.
+
+### Foreign and newer-format envelopes
+
+`Envelope.Read` recognises Twill's current format (`Format = 1`) and legacy
+ProfileStore tables (`MetaData`), upgrading legacy envelopes on their first
+save. If a key holds raw non-table data, an unknown shape, corrupt compressed
+bytes, or a `Format` higher than the running server knows, `Envelope.Read`
+returns `"foreign"` or `"broken"`. `Store` fires `Store.OnOverwrite`, leaves
+the key untouched, and returns `nil` so older servers never destroy unknown or
+newer data.
+
+## Versioned migrations and rollback safety
+
+`Data` records each scope's schema version inside `__twillVersion`. Two rules
+keep migrations deterministic across fresh joins, failures, and code
+rollbacks:
+
+- **New players skip migrations.** A fresh key starts from a copy of `Template`
+  stamped with `Version`. Migrations assume saved data from an older release
+  and never run against a brand-new template.
+- **Migrations run on a copy.** When `upgrade` runs, it deep-copies
+  `profile.Data` with `Delta.copy`, applies `Data.Migrate` in ascending order
+  from `from + 1` to `Version`, and replaces `profile.Data` in place (`refill`)
+  only after every step succeeds. If any step throws, stored data stays
+  untouched, the session closes without saving, and the player is kicked rather
+  than saving half-converted data.
+
+If stored data carries a version higher than the server's configured `Version`
+(for example during a rollback or while old servers drain after a deploy),
+`Data.Migrate` logs a warning and leaves `__twillVersion` untouched. Clamping a
+newer version down to an older server's number would cause every intermediate
+migration to run a second time when the player returns to a newer server.
+
+Once migration finishes, `Keep:Reconcile` recursively fills any fields present
+in `Template` that the loaded table lacks, leaving existing values intact.
+
+## Atomic mutations with Data.Transact
+
+Multi-step economy mutations fail badly when half of a change lands: taking
+coins without granting an item, or firing analytics before `Validate` checks
+the resulting state.
+
+`Data.Transact` snapshots `profile.Data` with `Delta.copy`, opens a deferred
+effect list for the player, and runs the callback inside a dedicated coroutine:
+
+- **Yielding is forbidden.** If the coroutine yields instead of returning
+  (`coroutine.status(thread) ~= "dead"`), `Data.Transact` cancels the thread
+  and rolls back. Allowing yields would expose half-written live tables to
+  other handlers and autosaves.
+- **Any failure restores in place.** Raising an error, yielding, or failing
+  `store:Check(data)` (`Validate`) calls `revert(data, saved)`, which restores
+  every key and nested table in place so references held by services still
+  point at live data.
+- **Nested transactions join the outer scope.** An inner `Data.Transact`
+  mutates under the outer snapshot; if either fails, every change rolls back
+  together.
+- **`Data.Defer` gates side effects.** Signals, telemetry, and replication
+  notices passed to `Data.Defer` queue in `pending[player]` and spawn only when
+  the outer transaction commits. On rollback, deferred effects never run.
+
+## Remote edits and cross-server mail
+
+`Data.Edit` and `Data.Reset` accept a user ID instead of a `Player`. If this
+server owns the active session, the edit runs on a copy first when `Validate`
+is configured, writes to live data only if accepted, and triggers a save.
+
+When another server holds the session, or the player is offline, `Data` calls
+`Store:MessageAsync`. Inside `UpdateAsync`, `Store` stamps a GUID `Nonce` onto
+the letter in `stored.Mail.Queue` and nudges the active holder over `Shared`.
+Because DataStore retries can repeat a write whose first outcome was unclear,
+checking `letter.Nonce == nonce` inside `UpdateAsync` ensures the same letter
+is never queued twice. The holding server validates and applies waiting mail
+on save or handler registration before calling `done()`.
+
+Whole-scope `Data.Reset` preserves fields prefixed with `__twill` (such as
+processed purchase receipts) so resetting a player's save never lets them replay
+already granted Developer Products.
+
+## BindToClose, CloseAsync, and failure recovery
+
+`Store` serialises calls per key through `Queue.Run` and tests `fit`
+(`Serialize.FindUnstorable` plus `Validate`) inside `UpdateAsync` before any
+write commits. A table holding `Instance` values, non-finite numbers, invalid
+UTF-8 keys or strings, or self-references is rejected before hitting storage,
+keeping the last valid state intact. If a closing session fails `Validate`,
+`Store` still releases `Meta.Session` while preserving the last valid stored
+data so the next server can load immediately.
+
+### Shutdown and CloseAsync persistence
+
+When a server shuts down, `game:BindToClose` sets `closing = true` (rejecting
+new sessions), tightens transient retries from `4` attempts to `2`
+(`CLOSING_ATTEMPTS`), and starts a final `"Shutdown"` write for every active
+handle within a `25`-second budget.
+
+Previously, a key whose final write failed during shutdown was abandoned at
+once. `Store` now continues retrying failed closing writes every `LoadRepeat`
+seconds until each key is released or the `25`-second budget expires, logging an
+`Error` with the count of keys still held if time runs out.
+
+`Store:CloseAsync(patience?)` provides the same bounded flush for a single
+store without shutting down the server:
+
+- Ends every active session held by that store and retries failed final writes
+  every `LoadRepeat` seconds until all keys release or `patience` (default
+  `25` seconds) elapses.
+- Returns the number of keys still held when waiting stops.
+- Leaves other stores unaffected and keeps the store open for new sessions
+  afterwards.
+
+### Studio offline fallback
+
+In Studio, `Data` probes storage reachability once via `Store.AwaitReach()`.
+When Studio lacks API access (`NoAccess` or `NoInternet`), `Data` binds its
+main and branch stores to `Store.Mock` instead of stalling every join on
+failing `DataStoreService` calls. `Store.Mock` mirrors live storage rules,
+including JSON round-trip constraints, size limits, and refusing transforms
+that yield, so `Validate` bugs surface in Studio instead of production.

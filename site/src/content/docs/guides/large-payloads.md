@@ -1,103 +1,103 @@
 ---
 title: Send large payloads
-description: Fit a big value through MessagingService, MemoryStore, or a DataStore, without risking a silent truncation
+description: Fit a big value through MessagingService, MemoryStore, or a DataStore without risking silent truncation
 ---
 
-Every transport Roblox gives you has a ceiling, and the way you find it is
-usually in production, with a payload that grew. Worse, some transports do not
-refuse an oversized payload so much as deliver a shortened one, which reads back
-as a smaller value that looks entirely plausible.
+Use [`Compress`](/reference/compress/) when a table approaches Roblox transport
+ceilings across `MessagingService`, `MemoryStore`, `DataStore`, attributes, or
+remotes. `Compress.Encode` shrinks payloads into JSON-safe text and prefixes a
+byte-length header so `Compress.Decode` rejects truncated messages instead of
+reading partial tables.
 
-Compressing buys headroom and, more importantly, makes a truncated payload fail
-loudly instead of quietly.
+## Before you start
 
-## Compress it
+- Read [Platform limits](/reference/platform-limits/) for the current DataStore,
+  MessagingService, and MemoryStore size rules.
+- Read [Store Roblox values safely](/guides/storing-roblox-values/) if your
+  data needs exact, human-readable storage.
+- Keep the [`Compress`](/reference/compress/) reference open for all lossy
+  conversions and nesting limits.
 
-```luau
--- Text out, so it goes straight through anything that carries JSON.
-local packed = Twill.Compress.Encode(bigTable)
+:::caution[Compress is lossy by design]
+`Compress` trades exact precision and DataStore readability for size. Colours
+drop to 8 bits per channel, `CFrame` rotations use 32-bit floats, `DateTime`
+rounds to whole seconds, `Instance` values turn into paths, and functions,
+threads, buffers, and cyclic branches become `nil`. Use `Serialize` where exact
+values matter.
+:::
 
--- Refuses a message past the 1 KB limit at the call, instead of at the platform.
-Twill.Shared.Publish("WorldEvent", packed)
-```
+## Steps
 
-```luau
--- Nil rather than a throw, and nil rather than a half-read table.
-local original = Twill.Compress.Decode(packed)
-```
+1. **Encode the payload to JSON-safe text.**
 
-The result is text, so it survives every transport that carries JSON:
-DataStores, MessagingService, MemoryStore, attributes, and remotes.
+   `Compress.Encode` supports Roblox datatypes natively, so you do not need
+   `Serialize.Encode` first. It computes both plain JSON (when storable) and a
+   packed form, returning whichever is shorter, so small values never grow.
 
-Roblox values are handled natively. You do not need
-[`Serialize`](/reference/serialize/) first.
+   ```luau
+   local Twill = require("@game/ServerScriptService/Twill")
 
-## It is never larger than the original
+   local packed = Twill.Compress.Encode(bigTable)
+   ```
 
-`Encode` computes both forms and picks the smaller: plain JSON where the value
-can survive it, the compressed form otherwise.
+2. **Publish or store the packed text within transport limits.**
 
-So there is no size below which you should avoid it. Small values come back as
-JSON, because packing eight bits into a character JSON accepts always costs more
-than the byte it replaced.
+   Compression buys headroom, not an unlimited ceiling. A `Shared.Publish`
+   message still refuses payloads over 1 KB, and DataStore or MemoryStore size
+   limits still apply.
 
-Compression takes over once it earns its keep. A few thousand repetitive rows
-land near a fifth of their JSON.
+   :::danger[Never use MessagingService to write player data]
+   `Shared.Publish` and `MessagingService` deliver on a best-effort basis with
+   no session lock. Writing player data across servers over messages races with
+   the owning server and loses progress. Use
+   [`Data.Edit`](/reference/data/#remote-edits-and-replication) for cross-server player
+   writes instead.
+   :::
 
-## Handle a decode failure
+   ```luau
+   -- Refuses messages past the 1 KB ceiling before calling MessagingService.
+   Twill.Shared.Publish("WorldEvent", packed)
+   ```
 
-```luau
-local value = Twill.Compress.Decode(text)
+3. **Decode on the receiving side and guard against `nil`.**
 
-if value == nil then
-	logger:Warn("payload could not be read")
-	return
-end
-```
+   `Compress.Decode` never throws. It returns `nil` if the payload was cut
+   short, altered in its length header, or was not valid packed or JSON text.
 
-`Decode` never throws. It answers `nil` for a payload that was truncated, was
-never a Compress payload, or had its length header altered.
+   ```luau
+   local logger = Twill.Log.new("WorldEvent")
 
-A truncated payload is refused, not read as a smaller value. The byte count
-travels with the data precisely so that a transport with a size ceiling cannot
-hand you a half-table that looks complete.
+   local value = Twill.Compress.Decode(packed)
+   if value == nil then
+   	logger:Warn("payload could not be read")
+   	return
+   end
+   ```
 
-## Know what you lose
+4. **Pick between `Serialize` and `Compress` per field.**
 
-Compression is lossy in specific, named ways.
+   | Module | Keeps values | Output shape | Use when |
+   | --- | --- | --- | --- |
+   | [`Serialize`](/reference/serialize/) | Exact | Readable JSON tables | People or other systems inspect the data |
+   | [`Compress`](/reference/compress/) | Lossy | Compact opaque text | Transport size is the main constraint |
 
-| Value | What survives |
-| --- | --- |
-| `Color3`, `ColorSequence` | 8 bits per channel |
-| `CFrame` | Position and axis angle at f32 |
-| `DateTime` | Whole seconds |
-| `Instance` | A path, resolving to `nil` where it does not exist |
-| Functions, threads, buffers | `nil` |
-| Cyclic branches | `nil` |
+## Verify it works
 
-For saved data where exactness matters, use `Serialize` instead, and see
-[Store Roblox values safely](/guides/storing-roblox-values/). The two answer
-different questions:
+Run a quick round-trip and truncation check in Studio's server Command Bar:
 
-- **`Serialize`** keeps a value exact and readable in a shape a DataStore accepts.
-- **`Compress`** makes it small and opaque.
+1. Encode a repetitive table and verify `Compress.Decode` restores it:
 
-Reach for `Serialize` when a person or another system reads the field, and for
-`Compress` when only size matters.
+   ```luau
+   local Twill = require("@game/ServerScriptService/Twill")
+   local sample = table.create(200, { Item = "Potion", Count = 5 })
+   local packed = Twill.Compress.Encode(sample)
+   local restored = Twill.Compress.Decode(packed)
+   print(#packed, restored and #restored)
+   ```
 
-## Do not use MessagingService for player data
+2. Pass a truncated copy to `Compress.Decode` and confirm it prints `nil`
+   instead of a shorter array:
 
-To write to a player on another server, use
-[`Data.Edit`](/reference/data/#writing-to-anybody). It routes through Store and
-never writes over a session it does not own.
-
-Messages, through `Twill.Shared` or MessagingService directly, have no such
-guarantee, and a cross-server write built on them will eventually race with the
-owning server and lose progress.
-
-## Transport ceilings still apply
-
-Every transport imposes its own limit, and the result here is text. Compression
-buys headroom. It does not remove the ceiling.
-
-See [Platform limits](/reference/platform-limits/).
+   ```luau
+   print(Twill.Compress.Decode(string.sub(packed, 1, #packed - 4)))
+   ```

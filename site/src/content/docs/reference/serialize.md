@@ -38,6 +38,25 @@ the numbers come back as the strings `"1"`, `"2"`, `"3"`, and every decoder
 reads `nil`. The encoded shape avoids the fault
 [`FindUnstorable`](#serializefindunstorable) exists to report.
 
+## This is not run for you
+
+[`Data`](/reference/data/) does not encode on your behalf. It would then have to
+guess on the way back out, and a save that quietly rewrites what you handed it
+is worse than one that refuses.
+
+`Data.Edit` runs `FindUnstorable`, answers
+[`"unsupported"`](/reference/data/#outcome-type), and sends you here.
+
+## Serialize or Compress
+
+The two answer different questions.
+
+| | `Serialize` | [`Compress`](/reference/compress/) |
+| :--- | :--- | :--- |
+| Result | Readable, exact | Opaque, smaller |
+| Lossy | No | Yes, in named ways |
+| Reach for it when | A person or another system reads the field | Only size matters |
+
 ## API
 
 ### `Serialize.Encode`
@@ -131,22 +150,3 @@ if where then
 	logger:Warn(`{where} holds {what}`)
 end
 ```
-
-## This is not run for you
-
-[`Data`](/reference/data/) does not encode on your behalf. It would then have to
-guess on the way back out, and a save that quietly rewrites what you handed it
-is worse than one that refuses.
-
-`Data.Edit` runs `FindUnstorable`, answers
-[`"unsupported"`](/reference/data/#outcome), and sends you here.
-
-## Serialize or Compress
-
-The two answer different questions.
-
-| | `Serialize` | [`Compress`](/reference/compress/) |
-| :--- | :--- | :--- |
-| Result | Readable, exact | Opaque, smaller |
-| Lossy | No | Yes, in named ways |
-| Reach for it when | A person or another system reads the field | Only size matters |

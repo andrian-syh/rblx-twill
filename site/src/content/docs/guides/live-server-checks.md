@@ -1,104 +1,124 @@
 ---
 title: Check what Studio cannot
-description: Measure network traffic and prove teleports on a live server
+description: Measure network traffic and prove teleports on a live published server
 ---
 
-Two things cannot be proven in a Studio playtest. Studio reports no network
-traffic, so bandwidth reads as zero, and Studio cannot teleport, so a send
-always fails. Both have to be checked on a published experience with real
-players.
-
-Run these checks before a release that changes remotes, replication or
-teleports, and again when player counts grow.
+Verify network bandwidth and cross-place teleports on a published experience
+with real players before any release that changes remotes, replication, or
+teleports. Studio playtests report zero network traffic and fail every teleport
+send, so neither can be tested locally.
 
 ## Before you start
 
-- Publish the place, and join it from the Roblox app rather than from Studio.
-- Set up the [admin console](/guides/admin-console/) with the `twill` command at
-  a rank you hold.
-- For teleports, have two places in the same experience, both with Twill
-  installed, and [`Token`](/reference/token/) configured with the same secret
-  in each.
+- Publish the place and join it from the Roblox app rather than from Studio.
+- Set up the [admin console](/guides/admin-console/) with the `twill` command
+  at a rank you hold.
+- For teleports, publish two places in the same experience with Twill
+  installed and [`Token`](/reference/token/) configured with the same secret in
+  each place.
 
 ## Measure network traffic
 
-Twill counts every message, call and byte on each side, and every refusal by
-its reason. The [count](/reference/net/#measuring-traffic) starts when the
-server starts.
+Twill counts every message, call, and byte on each side, plus every refusal by
+reason. The [count](/reference/net/#measuring-traffic) starts when the server
+boots.
 
-1. Start a live server and bring in as many players as the scenario needs.
-2. Play until the server has settled, then run `twill traffic` and note the
-   time and the byte counts.
-3. Play the scenario you want to measure: a round, a crowded moment, a big
-   purchase.
-4. Run `twill traffic` again.
-5. Work out the rate for that window from the two readings:
+1. Start a live server with as many players as the test scenario requires.
+2. Wait until joins settle, then run `twill traffic` and record the time and
+   byte totals.
+3. Play through the target window, such as a full round or crowded combat.
+4. Run `twill traffic` again and calculate the rate:
    `(bytes after - bytes before) * 8 / 1000 / seconds between` gives kbps.
 
-To measure a window from code instead, call `Net.ResetStats()` when it starts
-and read `Net.GetStats()` when it ends. `Seconds` in the result is the length of
-the window.
+To measure a window from code instead of the console, call `Net.ResetStats()`
+at the start and `Net.GetStats()` at the end. `Seconds` in the returned table
+gives the window duration.
 
-### Reading the result
+:::caution[`Net.ResetStats()` resets server-wide counters]
+Calling `Net.ResetStats()` clears traffic counters for the whole running
+server. Use two snapshots with `twill traffic` instead when another admin or
+profiler is reading live totals.
+:::
 
-- **Sent** on the server is the total for every player. Divide it by the number
-  of players for what each client has to download.
-- **The busiest remotes** are where to look first. A remote that carries a large
-  share of the bytes is the one worth batching, throttling or sending less
-  often.
+### Read the traffic report
+
+- **Sent** on the server is the sum across every player; divide by the player
+  count to find each client's download rate.
+- **Busiest remotes** show which remote carries the highest share of bytes and
+  needs batching, throttling, or fewer sends.
 - **`Rate` or `Budget` refusals** during normal play mean a limit is tighter
-  than the game needs, or a client sends more than it should. Raise the
-  remote's `Rate`, or send less.
-- **`Schema` or `Validate` refusals** from normal players mean your own client
-  sends something your server does not accept. That is a bug, not an attack.
-- **`Unknown` or `Malformed` refusals** come from an out of date client or from
+  than gameplay needs or a client sends too often.
+- **`Schema` or `Validate` refusals** from normal players point to a mismatch
+  between your own client and server code.
+- **`Unknown` or `Malformed` refusals** indicate an outdated client or
   tampering.
 
-The byte counts are the payload Twill builds. The engine adds framing of its
-own, so the real traffic is somewhat higher than the count.
+Twill counts the payload it builds before Roblox adds engine packet framing, so
+actual wire traffic is slightly higher than the reported byte count.
 
 ## Prove a teleport
 
-Send one player with data, then a group, then check that the data can be taken
-only once.
+Test single-player data delivery, single-use claiming, reserved servers,
+parties, and forged-ticket rejection across both published places.
 
-On the sending place:
+1. Connect [`Teleport.OnFailed`](/reference/teleport/) on the sending place to
+   log any platform refusal:
 
-```luau
-local Teleport = require("@game/ServerScriptService/Twill").Teleport
+   ```luau
+   local Twill = require("@game/ServerScriptService/Twill")
 
-local sent, detail = Teleport.Send(DESTINATION_PLACE, { player }, {
-	Data = { Probe = os.time() },
-})
+   Twill.Teleport.OnFailed:Connect(function(player, result, message)
+   	Twill.Log.new("TeleportProbe"):Warn(
+   		`{player.Name} failed ({result.Name}): {message}`
+   	)
+   end)
+   ```
 
-print("sent", sent, detail)
-```
+2. Send one player with probe data from the sending place:
 
-On the destination place, once the player has arrived:
+   ```luau
+   local Teleport = require("@game/ServerScriptService/Twill").Teleport
 
-```luau
-local data, reason = Teleport.Receive(player)
-print("received", data and data.Probe, reason, game.JobId)
+   local sent, detail = Teleport.Send(DESTINATION_PLACE, { player }, {
+   	Data = { Probe = os.time() },
+   })
 
-local again, secondReason = Teleport.Receive(player)
-print("second", again, secondReason)
-```
+   print("sent", sent, detail)
+   ```
 
-Check each of these:
+3. Receive and verify single-use claiming on the destination place:
 
-| Check | What passes |
-| :--- | :--- |
-| One player with data | `sent` is `true`, and the destination prints the same `Probe` with no reason. |
-| Data taken once | The second `Receive` gives `nil` and `"taken"`. |
-| A group in one server | Send two or more players with `Reserve = true`. Every player prints the same `JobId`. |
-| Parties | Send one member of a party with `Party = true`. The rest of the party arrives too. |
-| No secret shared | Configure a different secret on the destination. `Receive` gives `"forged"`. |
-| A player turned away | `Teleport.OnFailed` fires for a player the platform refuses, with the reason. |
+   ```luau
+   local Teleport = require("@game/ServerScriptService/Twill").Teleport
 
-Put the secret back the way it was after the forged check.
+   local data, reason = Teleport.Receive(player)
+   print("received", data and data.Probe, reason, game.JobId)
 
-## Record the result
+   local again, secondReason = Teleport.Receive(player)
+   print("second", again, secondReason)
+   ```
 
-Keep the readings with the release they belong to: the date, the player count,
-the kbps each way, the busiest remotes, and which teleport checks passed. A
-later reading only means something next to an earlier one.
+4. Run through the full check matrix before restoring configuration.
+
+   :::caution[Restore the shared Token secret after the forged test]
+   Testing a mismatched `Token` secret proves forged tickets fail, and leaving
+   that mismatch deployed breaks real teleports between places. Restore the
+   shared secret immediately after checking `"forged"`.
+   :::
+
+   | Check | Expected outcome |
+   | --- | --- |
+   | One player with data | `sent` is `true`; destination prints matching `Probe` and `nil` reason |
+   | Data taken once | Second `Receive` prints `nil` and `"taken"` |
+   | Reserved group | Sending two or more players with `Reserve = true` prints the same `JobId` |
+   | Parties | Sending one party member with `Party = true` brings the whole party |
+   | Mismatched secret | Different `Token` secret on destination makes `Receive` return `"forged"` |
+   | Turned away by engine | Platform refusal fires `Teleport.OnFailed` with player, result, and message |
+
+## Expected outcome and release log
+
+A release check passes when normal play produces zero `Schema` or `Validate`
+refusals, client download and upload rates stay within target budgets, and all
+six teleport checks match the table above. Record the date, player count, kbps
+both ways, busiest remotes, and teleport pass status alongside the release so
+future builds have a baseline to compare against.

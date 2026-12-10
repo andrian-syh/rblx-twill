@@ -3,15 +3,26 @@ title: Write a service
 description: The shape of a service, what belongs in each boot phase, and how a player reaches it
 ---
 
-A **service** is a server-side `ModuleScript` that returns a table. That is the
-whole contract. [`Lifecycle`](/reference/lifecycle/) finds it, boots it in an
-order you control, and hands it each player once their data exists.
+Use this guide to write a server-side service, control its boot order, wire it
+to player join and leave events, and verify that it boots in Studio.
 
-Its client-side counterpart is a [controller](/core-guides/controllers/). The
-module shape is identical and the same `Lifecycle` boots both; the two words
-exist so it is always clear which side a module runs on.
+Prerequisites: complete
+[Installing Twill](/getting-started/installation/)
+and the
+[Quick start](/getting-started/quick-start/)
+so `ServerScriptService/Twill` and `ServerScriptService/Services` exist.
 
-Every field is optional, so this is already a complete service:
+A **service** is a server-side `ModuleScript` that returns a table.
+[`Lifecycle`](/reference/lifecycle/)
+discovers it, boots it in an order you control, and passes each player to it
+once their data is loaded.
+
+Its client-side counterpart is a
+[controller](/core-guides/controllers/).
+Both share the same module shape and boot calls; the two names keep server and
+client modules distinct.
+
+Every hook and field is optional, so this is a complete service:
 
 ```luau title="ServerScriptService/Services/WelcomeService"
 local WelcomeService = {}
@@ -25,8 +36,8 @@ return WelcomeService
 
 ## Where services live
 
-`Lifecycle.Start` takes the folder to search. Only direct children are taken,
-and each must be a `ModuleScript` returning a table.
+`Lifecycle.Start` scans the folder or list of folders you pass it. Only direct
+`ModuleScript` children that return a table are booted.
 
 ```text
 ServerScriptService
@@ -37,13 +48,13 @@ ServerScriptService
 └── Main
 ```
 
-Every `ModuleScript` in the folder that returns a table is booted as a service,
-including a plain data module such as a catalog. Keep data modules outside the
+Any direct `ModuleScript` returning a table is treated as a service, including a
+plain data table such as an item catalogue. Keep plain data modules outside the
 folders you pass to `Start`.
 
-Nesting a folder inside `Services` does not extend the search. Twill warns
-rather than boot what it never found, so pass the inner folder to `Start` as
-well:
+Nesting a folder inside `Services` does not extend the search. Twill logs a
+warning rather than booting nested folders, so pass inner folders to `Start`
+explicitly:
 
 ```luau
 Twill.Lifecycle.Start({
@@ -57,8 +68,8 @@ Twill.Lifecycle.Start({
 ```luau
 local ShopService = {}
 
-ShopService.Priority = 10        -- lower boots first; ties break by name
-ShopService.Critical = true      -- a failed boot here refuses every player
+ShopService.Priority = 10   -- lower boots first; ties break by name
+ShopService.Critical = true -- a failed Init or Start locks the server
 
 function ShopService.Init() end
 function ShopService.Start() end
@@ -68,19 +79,24 @@ function ShopService.OnPlayerRemoving(player) end
 return ShopService
 ```
 
-Hooks are called dot-style, so none of them receives `self`. Write
+`Lifecycle` calls every hook dot-style, so hooks never receive `self`. Write
 `function ShopService.Start()`, not `function ShopService:Start()`.
 
 ## Init or Start
 
-This is the one distinction worth learning properly, because getting it wrong
-produces a bug that only appears when boot order changes.
+Put a service's own state setup in `Init` and any cross-service calls or loops
+in `Start`. Mixing them creates bugs that surface only when boot order changes.
 
-| | `Init` | `Start` |
-| --- | --- | --- |
-| Runs | Sequentially, for every service | After every `Init` has finished |
-| Put here | Your own state, your own configuration | Connections, loops, calls to other services |
-| Reaching another service | Not safe. It may not be set up yet | Safe |
+| Phase | `Init` | `Start` |
+| :--- | :--- | :--- |
+| Runs | Sequentially, for every service | On its own thread, after all `Init` finish |
+| Put here | Own tables and configuration | Connections, loops, calls to other services |
+| Reaching another service | Unsafe; it may not be initialised yet | Safe |
+
+Each `Start` runs on its own thread, so a service that yields in `Start` does
+not hold up the rest. Boot order sets when each `Start` begins, not when it
+finishes. If a service needs something another `Start` builds, ask for it when
+needed rather than assuming that `Start` has already returned.
 
 ```luau
 function ShopService.Init()
@@ -97,23 +113,11 @@ function ShopService.Start()
 end
 ```
 
-:::caution[`Start` hooks run apart from each other]
-Each one runs on its own thread, so a service that yields in `Start` does not
-hold up the rest. Boot order decides when a `Start` begins, never the order in
-which they finish. Do not write a `Start` that assumes another service's `Start`
-has already returned; if you need that guarantee, have the later one ask for
-what it needs rather than assume it exists.
-:::
-
 ## Two services that need each other
 
-`InventoryService` needs `EconomyService`, and `EconomyService` needs
-`InventoryService`. In most modular frameworks that is a problem to solve. Here
-it is not one, and the reason is worth knowing.
-
-**Services never `require` each other.** `Lifecycle.Get` reads a registry filled
-when the folder was collected, before any `Init` ran. Nothing about reaching
-another service is a Luau `require`, so there is no require cycle to form:
+Services never `require` each other. `Lifecycle.Get` reads a registry filled
+when the folders were collected, before any `Init` ran, so no `require` cycle
+can form:
 
 ```luau
 function InventoryService.Start()
@@ -125,29 +129,22 @@ function EconomyService.Start()
 end
 ```
 
-Both work. By the time any `Start` runs, every `Init` has finished, so neither
-service is reaching for something half built.
+Every `Init` finishes before any `Start` begins, and each `Start` runs on its
+own thread without waiting on another. Boot cannot deadlock unless a module
+creates one of two mistakes:
 
-Boot cannot deadlock either. `Init` runs straight through without waiting on
-anybody, and each `Start` runs on its own thread, so no phase is ever blocked on
-another service reaching a phase.
+- Requiring a sibling service directly with `require`, which forms a Luau
+  require cycle and fails at load time.
+- Blocking inside `Start` for state set by another service's `Start` while that
+  service blocks on the first.
 
-There are two ways to build a cycle anyway, and both mean leaving the pattern:
+When two services should not reference each other by name,
+[`Replication.OnChanged`](/reference/replication/)
+lets one react to another's published state.
 
-- **`require` a sibling service directly** instead of asking `Lifecycle`. That is
-  a real Luau cycle and it will fail exactly as it would anywhere else.
-- **Wait inside `Start` for something another `Start` sets.** Two services each
-  waiting on the other wait forever. Ask for what you need when you need it
-  rather than blocking until it appears.
+## Configuration comes before Start
 
-Where two services should not know about each other at all,
-[`Replication.OnChanged`](/reference/replication/) lets one react to another's
-published state without either naming the other.
-
-## Configuration comes before `Start`
-
-`Start` is what begins letting players through, so anything the framework itself
-needs must already be set.
+`Start` begins admitting players, so framework configuration belongs before it.
 
 ```luau title="ServerScriptService/Main"
 local Twill = require("@game/ServerScriptService/Twill")
@@ -159,38 +156,41 @@ Twill.Lifecycle.SetPlayerGate(Twill.Data.Gate)
 Twill.Lifecycle.Start(script.Parent.Services)
 ```
 
+See
+[Framework architecture](/explanation/architecture/)
+for the full boot sequence and how the gate fits into it.
+
 ## Receiving a player
 
-`OnPlayerReady` runs once per player, after the gate has released them. It
-receives three things:
+`OnPlayerReady` runs once per player after the gate releases them. It receives
+the player, the value released by the gate, and a player-scoped bag:
 
 ```luau
 function ShopService.OnPlayerReady(player, data, bag)
-	-- 1. the player
-	-- 2. whatever the gate released, which with Data.Gate is their live profile
+	-- With Data.Gate, `data` is the player's live profile table.
 	data.Visits += 1
 
-	-- 3. a bag that closes when they leave, so this is never left behind
+	-- `bag` closes when the player leaves, disconnecting this listener.
 	bag:Connect(player.Chatted, onChatted)
 end
 ```
 
-The third argument is why most services never touch [`Scope`](/reference/scope/)
-directly. Anything you put in that bag is released when the player leaves,
-whether they left cleanly or the server is shutting down.
+That third argument is why most services never call [`Scope`](/reference/scope/)
+directly. Everything placed in `bag` cleans up when the player leaves or when
+the server shuts down.
 
-`OnPlayerRemoving` runs in reverse boot order, so a service still sees the ones
-it was allowed to depend on. The bag closes only after every service has had its
-say, which means you can still read your own state there.
+`OnPlayerRemoving` runs in reverse boot order so a service still sees lower
+priority dependencies while unwinding. `bag` closes only after every
+`OnPlayerRemoving` hook finishes.
 
-`OnPlayerRemoving` fires only for players who reached ready. Someone who
-disconnected while still waiting at the gate was never announced, so no service
-has state to unwind for them.
+`OnPlayerRemoving` runs only for players who reached `OnPlayerReady`. A player
+who left while still held by the gate never triggered `OnPlayerReady`, though
+`Scope` still closes their bag.
 
 ## A service that guards a remote
 
-Putting it together. The handler is a plain local function, and `Start` is where
-it gets served.
+Putting the hooks together, a service declares its handler locally and registers
+it during `Start`:
 
 ```luau title="ServerScriptService/Services/ShopService"
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -206,16 +206,14 @@ local CATALOG = {
 	potion = 10,
 }
 
--- Receives the firing player first. By the time this runs, the call has already
--- cleared the rate limit and the schema, so what is left is the game's own rules.
+-- Receives the firing player first after clearing rate and schema checks.
 local function onBuy(player: Player, itemId: string): (boolean, string)
 	local price = CATALOG[itemId]
 	if not price then
 		return false, "no such item"
 	end
 
-	-- Nil means their session is not open, which is every moment before they
-	-- are released and after they leave.
+	-- Nil means their session is not open (before gate release or after leave).
 	local data = Twill.Data.Get(player)
 	if not data then
 		return false, "not ready"
@@ -225,7 +223,7 @@ local function onBuy(player: Player, itemId: string): (boolean, string)
 		return false, "not enough coins"
 	end
 
-	-- Mutating the live profile is the whole write. There is no commit step.
+	-- Mutating the live profile schedules saving; there is no commit step.
 	data.Coins -= price
 	table.insert(data.Inventory, itemId)
 
@@ -234,16 +232,8 @@ end
 
 function ShopService.Start()
 	Twill.Net.Handle(Remotes.BuyItem, onBuy, {
-		-- Two calls a second per player. Metering applies whether or not this
-		-- line is here, so it is a choice of number, not a choice to have one.
 		Rate = 2,
-
-		-- The declaration already guarantees the type. This bounds the length,
-		-- which a wire type cannot express.
 		Schema = { { "string", 1, 20 } },
-
-		-- Required, because the remote replies. Without it a refused caller
-		-- would wait, so Twill refuses to serve the remote at all.
 		Reject = function()
 			return false, "slow down"
 		end,
@@ -255,25 +245,49 @@ return ShopService
 
 ## Failing loudly
 
-Mark a service `Critical` when the game is not worth playing without it.
+Mark a service `Critical` when leaving it unbooted risks data loss or broken
+gameplay.
+
+:::caution[Mark data and security services as Critical]
+A non-critical service that errors in `Init` or `Start` logs the failure and
+lets the server keep admitting players. If a service that configures storage or
+ranks fails silently, players can join without data or security checks.
+:::
 
 ```luau
 ShopService.Critical = true
 ```
 
-A critical service that throws in `Init` or `Start` locks the server: everyone
-present is kicked, everyone arriving afterwards is kicked on sight, and the
-reason reaches both the kick message and `Lifecycle.GetFailure()`.
+When a critical service errors in `Init` or `Start`, `Lifecycle` kicks all
+current and joining players and records the reason in
+`Lifecycle.GetFailure()`.
 
-A service that is not critical is logged and the boot carries on. Choose
-deliberately. A shop that fails to boot is an annoyance; a data layer that fails
-to boot is a save file about to be overwritten with a fresh template.
+## Verify boot order and output
+
+Press **Play** in Roblox Studio. Expected Studio Output:
+
+```text
+[Twill.Lifecycle] booted 1 module
+Player1 arrived
+```
+
+To confirm boot order or check for a failed boot from a server script or the
+Studio Command Bar:
+
+```luau
+local Twill = require("@game/ServerScriptService/Twill")
+print(Twill.Lifecycle.GetBootOrder())
+print(Twill.Lifecycle.GetFailure())
+```
+
+`GetBootOrder()` prints an array of service names sorted by `Priority` then
+name, and `GetFailure()` prints `nil` when all critical services booted.
 
 ## Next
 
-- [Write a controller](/core-guides/controllers/) is the same module shape on the
-  client.
-- [Define and serve remotes](/core-guides/networking/) covers validation, rank
-  gating, and auditing what a client can send.
-- [Store and save player data](/core-guides/player-data/) covers migrations,
-  branches, and writing to players who are not here.
+- [Write a controller](/core-guides/controllers/)
+  uses the same module shape on the client.
+- [Define and serve remotes](/core-guides/networking/)
+  covers validation, rank gating, and auditing client traffic.
+- [Store and save player data](/core-guides/player-data/)
+  covers migrations, branches, and editing offline players.

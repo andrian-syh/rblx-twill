@@ -5,37 +5,32 @@ description: Text a player wrote, made safe to show another player
 
 ```luau
 local Filter = require("@game/ServerScriptService/Twill/Filter")
-
 local shown = Filter.ForBroadcast(message, player.UserId)
-
 if not shown then
 	return false, "that could not be checked, try again"
 end
 ```
 
-Server only, because the Roblox filter is.
+**Server only.** Requiring this from a client fails at the require.
 
 For where this fits in a submission flow, see
 [Filter player-written text](/guides/filtering-text/).
 
 ## When you must use it
 
-Any text one player wrote and another player sees has to go through Roblox's
-filter. That is not a style rule. A game that shows it unfiltered can be taken
-down.
+Any text one player wrote that another player sees must pass Roblox's text
+filter. Showing unfiltered user text violates platform policy.
 
-It applies to every custom surface: pet names, guild names, signs,
-announcements, anything typed into a text box. The default chat is already
-filtered; anything you built is not.
+Filter every custom surface: pet names, guild names, signs, and text box
+submissions. Default chat is already filtered; custom UI is not.
 
-## This fails closed
+## Failing closed
 
-When the filter cannot be reached, every function here answers `nil`, never the
-text that went in. The failure is written to the log at `Warn` under
-`Twill.Filter`, naming who wrote the text.
+When the filter cannot be reached, every function here returns `nil`, never the
+raw input. Failures log at `Warn` under `Twill.Filter` with the author's user
+id.
 
-Handing back the original on failure is the mistake this module exists to make
-impossible. The caller is made to decide what to show instead.
+Handle `nil` explicitly and never fall back to the original text:
 
 ```luau title="Do this"
 local shown = Filter.ForBroadcast(text, userId)
@@ -48,17 +43,13 @@ end
 local shown = Filter.ForBroadcast(text, userId) or text
 ```
 
-The second is the failure mode the module was built to prevent.
-
 ## Filter on submit, not on draw
 
-The platform rate limits filtering per user, and the underlying calls spend web
-quota. This module adds no limit of its own, so the platform's is the one you
-will meet.
+Roblox rate-limits text filtering per user and charges web quota. This module
+adds no limit of its own.
 
-Filter once when the text is submitted, store the result, and show the stored
-result. Filtering every time a label is redrawn exhausts the budget and achieves
-nothing.
+Filter once when text is submitted, store the filtered string, and display the
+stored string rather than re-filtering when UI redraws.
 
 ## API
 
@@ -66,7 +57,7 @@ nothing.
 
 `[Server]`
 
-Checks text once and gives back one string safe to show anybody.
+Filters text once and returns a string safe to show any player.
 
 ```luau
 function Filter.ForBroadcast(text: string, fromUserId: number): string?
@@ -76,23 +67,21 @@ function Filter.ForBroadcast(text: string, fromUserId: number): string?
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `text` | `string` | What was written. Empty text comes back empty without a call. |
-| `fromUserId` | `number` | Who wrote it. |
+| `text` | `string` | Text to check. Empty text returns `""` without a call. |
+| `fromUserId` | `number` | User id of the author. |
 
 **Returns**
 
-`string?` - The text to show, or `nil` when it could not be checked. Yields.
+`string?` - The filtered text, or `nil` when filtering failed. Yields.
 
-Throws when given something other than text and a user id.
-
-This is what almost every use wants, and it costs one check however many people
-see the result.
+Throws when given anything other than a string and a user id. One call covers
+all viewers.
 
 ### `Filter.ForUser`
 
 `[Server]`
 
-Checks text and gives back the string safe for one particular reader.
+Filters text and returns the string safe for one specific reader.
 
 ```luau
 function Filter.ForUser(text: string, fromUserId: number, toUserId: number): string?
@@ -102,26 +91,23 @@ function Filter.ForUser(text: string, fromUserId: number, toUserId: number): str
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `text` | `string` | What was written. Empty text comes back empty without a call. |
-| `fromUserId` | `number` | Who wrote it. |
-| `toUserId` | `number` | Who will read it. |
+| `text` | `string` | Text to check. Empty text returns `""` without a call. |
+| `fromUserId` | `number` | User id of the author. |
+| `toUserId` | `number` | User id of the viewer. |
 
 **Returns**
 
-`string?` - The text to show them, or `nil` when it could not be checked.
-Yields.
+`string?` - The filtered text for that viewer, or `nil` on failure. Yields.
 
-Throws when given something other than text and two user ids.
-
-The result differs per viewer, depending on their account settings. This costs a
-call for every reader, so reach for the broadcast form unless the difference
-matters.
+Throws when given anything other than a string and two user ids. Results depend
+on the viewer's account settings and cost one call per viewer, so prefer
+`ForBroadcast` unless per-viewer filtering is needed.
 
 ### `Filter.IsClean`
 
 `[Server]`
 
-Reports whether text came back untouched.
+Reports whether text passed broadcast filtering unchanged.
 
 ```luau
 function Filter.IsClean(text: string, fromUserId: number): boolean
@@ -131,8 +117,6 @@ function Filter.IsClean(text: string, fromUserId: number): boolean
 
 `boolean` - `true` only when nothing was changed. Yields.
 
-Use it to refuse a name outright rather than store a version full of hashes.
-
-This is a broadcast check compared against what went in, so a check that could
-not be made reads as not clean and nothing gets through on a failure. Empty text
-is clean.
+Use `IsClean` to reject unacceptable names instead of storing hashed text.
+Because it compares `ForBroadcast` against the input, a failed check returns
+`false`, and empty text returns `true`.

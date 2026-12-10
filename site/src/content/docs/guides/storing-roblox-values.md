@@ -1,160 +1,139 @@
 ---
 title: Store Roblox values safely
-description: Get a Vector3 or a CFrame into saved data, and find the shapes that fail quietly
+description: Convert Roblox datatypes into DataStore-safe tables and catch table shapes that fail silently
 ---
 
-A DataStore holds JSON and nothing else. Write a `Vector3` into a player's
-profile and the save fails, but it fails late and it fails quietly: the value
-travels through every step by reference, without complaint, until the write
-itself.
+Use [`Serialize`](/reference/serialize/) when you save Roblox datatypes such
+as `Vector3`, `CFrame`, or `Color3` into player data, or when you want to audit
+a profile for table shapes that DataStores drop without an error.
 
-[`Serialize`](/reference/serialize/) turns those values into something storage
-accepts, and finds the shapes that would be lost on the way back.
+## Before you start
 
-## Encode on the way in, decode on the way out
+- Read [Store and save player data](/core-guides/player-data/) to see how
+  `Data.Get` and `Data.Edit` work.
+- Keep the [`Serialize`](/reference/serialize/) reference open for every
+  supported datatype and fault name.
 
-```luau
--- Saving a spawn point the player chose.
-data.Home = Twill.Serialize.Encode(spawnPart.Position)
-
--- Reading it back, wherever that happens.
-local home = Twill.Serialize.Decode(data.Home)
-part.Position = home
-```
-
-Both walk the whole tree, so a table of mixed values needs one call rather than
-one per field:
-
-```luau
-data.Loadout = Twill.Serialize.Encode({
-	Colour = weapon.Colour,          -- Color3
-	Offset = weapon.GripOffset,      -- CFrame
-	Slot = 3,                        -- left exactly as it is
-})
-```
-
-Anything unrecognised passes through untouched, so running either over ordinary
-data costs a walk and changes nothing. That makes `Decode` safe to run over a
-profile that holds a mix of encoded and plain values, without knowing which is
-which.
-
-## This is not automatic
-
-Twill will not encode for you. `Data.Edit` refuses an unstorable value and says
-so, rather than rewriting what you handed it.
-
-```luau
-local outcome = Twill.Data.Edit(userId, "main", "Home", somePosition)
---> "unsupported"
-```
-
-The reason is that guessing on the way in means guessing on the way back out. A
-save that quietly rewrites your value would hand you back something else later,
-and you would find out long after the write.
-
-Encode when a value enters saved data and decode when it leaves. Keeping
-profiles encoded in memory means every reader has to remember to decode, and one
-that forgets reads a table where it expected a `Vector3`.
-
-## What can be encoded
-
-`Vector3`, `Vector2`, `CFrame`, `Color3`, `UDim`, `UDim2`, `BrickColor`,
-`NumberRange`, and `EnumItem`.
-
-Anything else is not a storage problem to solve here. An `Instance` cannot be
-saved at all; save something that identifies it, such as a name or an id, and
-find it again on load.
-
-## The shapes that fail quietly
-
-Failing to save is loud. Saving something that comes back wrong is not, and
-those are the shapes worth knowing.
-
-```luau
-local where, what = Twill.Serialize.FindUnstorable(data)
-
-if where then
-	logger:Warn(`{where} holds {what}`)
-end
-```
-
-| Shape | What happens without the check |
-| --- | --- |
-| Both named and numbered keys in one table | Numbers return as the strings `"1"`, `"2"`, and every reader sees `nil`. |
-| Gaps in a numbering | The gap and everything after it is dropped. |
-| A key that is not a string or a whole number | The entry vanishes. |
-| `NaN` or infinity | The write fails. |
-| Text that is not valid UTF-8 | The write fails. |
-
-The first two are the dangerous ones, because nothing reports them at any point.
-
-```luau
--- Looks harmless. Comes back unreadable.
-data.Slots = {
-	[1] = "sword",
-	[2] = "shield",
-	Favourite = "sword",
-}
-```
-
-Split it instead:
-
-```luau
-data.Slots = { "sword", "shield" }
-data.Favourite = "sword"
-```
-
-:::caution[Removing from the middle makes a gap]
-`table.remove` closes the gap; assigning `nil` does not. An inventory that
-clears a slot by writing `nil` into it saves the entries before the gap and
-silently loses the rest.
+:::caution[Twill never encodes player data automatically]
+Writing a raw `Vector3` into `Data.Get(player)` passes along by reference and
+fails later when the DataStore writes. `Data.Edit` refuses unstorable values
+and returns `"unsupported"`. Always encode with `Serialize.Encode` before
+writing a Roblox datatype into saved data.
 :::
 
-## Check it before you ship it
+## Steps
 
-`FindUnstorable` is cheap enough to run in Studio against a profile you have
-been playing with, which is the fastest way to catch a shape that only appears
-after a few sessions.
+1. **Encode Roblox values on write and decode them on read.**
 
-```luau
-local RunService = game:GetService("RunService")
+   `Serialize.Encode` converts `Vector3`, `Vector2`, `CFrame`, `Color3`, `UDim`,
+   `UDim2`, `BrickColor`, `NumberRange`, and `EnumItem` into plain JSON tables.
+   `Serialize.Decode` restores them and leaves ordinary data untouched, so it
+   works on mixed tables.
 
-local Twill = require("@game/ServerScriptService/Twill")
+   ```luau
+   -- Saving a spawn point the player chose.
+   data.Home = Twill.Serialize.Encode(spawnPart.Position)
 
-local logger = Twill.Log.new("DataAudit")
+   -- Reading it back when spawning.
+   local home = Twill.Serialize.Decode(data.Home)
+   part.Position = home
+   ```
 
-function DataAuditService.Start()
-	if not RunService:IsStudio() then
-		return
-	end
+   Both functions walk nested tables recursively, so one call covers a whole
+   table of fields:
 
-	Twill.Watch.Players(function(player)
-		task.delay(10, function()
-			local data = Twill.Data.Get(player)
-			if not data then
-				return
-			end
+   ```luau
+   data.Loadout = Twill.Serialize.Encode({
+   	Color = weapon.Color,
+   	Offset = weapon.GripOffset,
+   	Slot = 3,
+   })
+   ```
 
-			local where, what = Twill.Serialize.FindUnstorable(data)
-			if where then
-				logger:Warn(`{player.Name}: {where} holds {what}`)
-			end
-		end)
-	end)
-end
-```
+   Keep profiles decoded only at read sites. An `Instance` cannot be encoded;
+   save an identifier such as a template name or id instead, then look up the
+   instance on load.
 
-## Serialize or compress
+2. **Keep arrays contiguous and separate from named keys.**
 
-Two modules answer different questions, and reaching for the wrong one is
-common.
+   `Serialize.FindUnstorable` walks a table and names the first path and fault
+   that JSON storage rejects or corrupts:
 
-| Use | When |
-| --- | --- |
-| [`Serialize`](/reference/serialize/) | A person or another system reads the field, or the value must stay exact. |
-| [`Compress`](/reference/compress/) | Only size matters, and the field is opaque anyway. |
+   | Shape | What happens without the check |
+   | --- | --- |
+   | Both named and numbered keys in one table | Numbers return as `"1"`, `"2"`, and readers see `nil` |
+   | Gaps in a numbering | The gap and everything after it is dropped |
+   | A key that is not a string or whole number | The entry vanishes |
+   | `NaN` or infinity | The write fails |
+   | Text that is not valid UTF-8 | The write fails |
+   | A table containing itself | The write fails |
 
-`Compress` is lossy by design and produces something unreadable. `Serialize`
-keeps the value exact and keeps the profile legible in the DataStore console,
-which matters the day you have to look at one by hand. See
-[Send large payloads](/guides/large-payloads/) for the other half.
+   :::caution[Removing from the middle makes a gap]
+   Use `table.remove(list, index)` to delete an array entry. Writing `nil` into
+   the middle of an array creates a gap, so the DataStore saves entries before
+   the gap and silently drops everything after it.
+   :::
+
+   Split mixed tables into separate array and dictionary fields:
+
+   ```luau
+   -- Wrong: mixed numeric and string keys corrupt on save.
+   -- data.Slots = { [1] = "sword", [2] = "shield", Favourite = "sword" }
+
+   -- Right: separate array and named fields.
+   data.Slots = { "sword", "shield" }
+   data.Favourite = "sword"
+   ```
+
+3. **Run a Studio audit service against live profiles.**
+
+   Add a Studio-only check after `Data` loads a player so any unstorable field
+   introduced during playtesting prints a warning with its exact path.
+
+   ```luau title="ServerScriptService/Services/DataAuditService"
+   local RunService = game:GetService("RunService")
+
+   local Twill = require("@game/ServerScriptService/Twill")
+
+   local logger = Twill.Log.new("DataAudit")
+
+   local DataAuditService = {}
+
+   function DataAuditService.OnPlayerReady(player, data, bag)
+   	if not RunService:IsStudio() then
+   		return
+   	end
+
+   	Twill.Loop.After(10, function()
+   		local where, what = Twill.Serialize.FindUnstorable(data)
+   		if where ~= nil then
+   			logger:Warn(`{player.Name}: {where} holds {what}`)
+   		end
+   	end, bag)
+   end
+
+   return DataAuditService
+   ```
+
+   Compare `where ~= nil` because a root-level offender returns `""`.
+
+4. **Choose `Serialize` for exactness, `Compress` for size.**
+
+   | Module | Use when |
+   | --- | --- |
+   | [`Serialize`](/reference/serialize/) | A person or system inspects the field, or values must stay exact |
+   | [`Compress`](/reference/compress/) | Payload size is the constraint and the field can be opaque |
+
+   `Compress` quantises colours and transforms to save space. See
+   [Send large payloads](/guides/large-payloads/) when you hit transport size
+   limits.
+
+## Verify it works
+
+1. Run a Studio playtest with `DataAuditService` active and write an encoded
+   `Vector3` to `data.Home`:
+   `data.Home = Twill.Serialize.Encode(Vector3.new(10, 5, -4))`.
+2. Call `Twill.Serialize.FindUnstorable(data)` in the server Command Bar and
+   confirm it returns `nil, nil`.
+3. Call `Twill.Serialize.Decode(data.Home)` and confirm it returns
+   `Vector3.new(10, 5, -4)` with no `[DataAudit]` warnings in Output.

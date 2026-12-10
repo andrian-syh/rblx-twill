@@ -1,0 +1,15 @@
+---
+interface Props {
+	label: string;
+	caption?: string;
+}
+
+const { label, caption } = Astro.props;
+---
+
+<figure class="twill-diagram" role="figure" aria-label={label}>
+	<div class="twill-diagram-canvas">
+		<slot />
+	</div>
+	{caption && <figcaption>{caption}</figcaption>}
+</figure>

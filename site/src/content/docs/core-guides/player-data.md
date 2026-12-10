@@ -3,10 +3,21 @@ title: Store and save player data
 description: Set up a profile, add fields safely over time, and read data for players who are not here
 ---
 
+Use this guide to configure player data storage, read and mutate live profiles,
+evolve schemas across releases, validate saves, and inspect or edit offline
+users.
+
+Prerequisites: complete
+[Installing Twill](/getting-started/installation/)
+and
+[Write a service](/core-guides/services/).
+For session locking, envelope layout, and shutdown flushing, see
+[Data and session lifecycle](/explanation/data-and-sessions/).
+
 ## Set up the store
 
-Configure once, during `Init`, then wire the gate so no service sees a player
-before their data exists.
+Call `Data.Configure` and `Lifecycle.SetPlayerGate(Twill.Data.Gate)` before
+`Lifecycle.Start` so no service receives a player before their profile loads.
 
 ```luau title="ServerScriptService/Main"
 local Twill = require("@game/ServerScriptService/Twill")
@@ -27,7 +38,8 @@ Twill.Lifecycle.Start(script.Parent.Services)
 
 ## Read and write
 
-`Data.Get` returns the live table. Mutate it and it saves on its own.
+`Data.Get` returns the live profile table. Mutate it directly and `Store` saves
+changes on its autosave interval and at shutdown.
 
 ```luau
 function ShopService.OnPlayerReady(player, data)
@@ -44,42 +56,42 @@ end
 data.Stats.Wins += 1
 ```
 
-There is no commit step, and no save call belongs in `BindToClose`. Twill
-flushes everything on shutdown already.
+There is no manual commit step, and no save call belongs in `BindToClose`. Twill
+flushes all active sessions during shutdown for up to 25 seconds.
 
 :::caution[Re-check after every yield]
-A player can leave while you were waiting. Anything that yields must ask again
-before it writes.
+A player can leave or lose their session lock while your code yields. Always
+verify `Data.IsReady(player)` after any yield before reading or writing `data`.
+:::
 
 ```luau
 local ok = someYieldingCall()
 
-if not Twill.Data.IsReady(player) then
+if not ok or not Twill.Data.IsReady(player) then
 	return
 end
 
 Twill.Data.Get(player).Coins += 10
 ```
-:::
 
 ## Add a field later
 
-Add it to the template. Existing profiles are filled in on load, so a new field
-needs no migration.
+Add new fields to `Template`. Existing profiles fill missing keys recursively on
+load without needing a migration step.
 
 ```luau
 Template = {
 	Coins = 0,
 	Inventory = {},
 	Stats = { Wins = 0, Losses = 0 },
-	Pets = {},            -- new; existing profiles get {} on next load
+	Pets = {}, -- new; existing profiles get {} on next load
 }
 ```
 
 ## Change a field later
 
-Renaming, reshaping, or recomputing a field needs a migration. Bump the version
-and add a step keyed by the version it produces.
+Renaming, reshaping, or recomputing an existing field requires a migration.
+Increment `Version` and add a step keyed by the version it produces:
 
 ```luau
 Twill.Data.Configure({
@@ -92,36 +104,29 @@ Twill.Data.Configure({
 			data.Money = nil
 		end,
 		[3] = function(data)
-			data.Stats = { Wins = data.Wins or 0 }
-			data.Wins = nil
+			data.Stats = { Wins = tonumber(data.Wins) or 0 }
 		end,
 	},
 })
 ```
 
-Steps run in ascending order, and only on profiles that already hold data. A new
-profile starts at the current version and skips all of them.
+Steps run in ascending order on a copy of stored data, and only on existing
+profiles. Fresh profiles start from `Template` stamped at the current `Version`.
 
-A step that throws prevents the session from opening, and the player is kicked
-rather than served a half-upgraded profile. That is the safe failure, but it is
-still a failure, so write migrations defensively:
+If a migration step throws an error, `Data` discards the copy, leaves stored
+data untouched, and kicks the player rather than serving a half-migrated save.
 
-```luau
-[3] = function(data)
-	data.Stats = { Wins = tonumber(data.Wins) or 0 }
-end,
-```
-
-### Never renumber a migration
-
-Once a version has shipped, its number is fixed. Profiles in the wild record
-which version they are at. Renumbering makes a step run twice or not at all.
+:::danger[Never renumber a shipped migration]
+Each stored profile records its `__twillVersion` number. Renumbering a step
+after release causes live profiles to skip a step or run one twice. Append a new
+version number instead.
+:::
 
 ## Refuse data that should never be saved
 
-A bug that sets `Coins` to a negative number, or removes a required field, is
-saved like any other change. Give the store a check, and a failing state is
-never written: the last good data stays stored, and the refusal is logged.
+A bug that writes negative currency or removes a required field gets saved like
+any other edit unless guarded. Supply `Validate` to reject invalid states before
+they reach storage:
 
 ```luau
 Twill.Data.Configure({
@@ -132,17 +137,18 @@ Twill.Data.Configure({
 })
 ```
 
-The check must return exactly `true` to allow the save. A check that raises
-counts as a refusal. Each branch takes its own `Validate`.
+`Validate` must return `true` to permit a save; throwing an error counts as a
+refusal. When a save is refused, the last valid save remains in storage and
+Twill logs the reason. Each branch accepts its own `Validate` function.
 
-`Data.Edit` and `Data.Reset` try a change on a copy first and return `refused`
-when the check fails, so an admin edit cannot put a player into a state that
-would never save again.
+`Data.Edit` and `Data.Reset` also test changes against `Validate` on a copy
+first and return `"refused"` if the check fails.
 
 ## Store a Roblox value
 
-A DataStore holds JSON. A `Vector3` written straight into player data fails the
-save, late and quietly.
+A DataStore stores JSON. Writing a `Vector3` directly into `data` succeeds at
+assignment, then blocks the save later when `Store` validates what can be
+stored. Encode Roblox types with `Serialize.Encode` first:
 
 ```luau
 data.Home = Twill.Serialize.Encode(spawnPoint.Position)
@@ -150,13 +156,16 @@ data.Home = Twill.Serialize.Encode(spawnPoint.Position)
 local home = Twill.Serialize.Decode(data.Home)
 ```
 
-See [`Serialize`](/reference/serialize/) for the full list of what needs
-encoding, and the key shapes a DataStore silently mangles.
+See
+[Store Roblox values safely](/guides/storing-roblox-values/)
+and
+[`Serialize`](/reference/serialize/)
+for supported types and table key rules.
 
 ## Show data on the client
 
-Name the fields in `Replicate` and they arrive on the owning client, following
-direct mutation.
+List fields in `Replicate` and Twill pushes updates to the owning client
+automatically when those fields change:
 
 ```luau
 Twill.Data.Configure({
@@ -171,36 +180,42 @@ Twill.Replication.Subscribe("Data.Coins", function(coins)
 end)
 ```
 
-Only the named fields travel, and only to their owner.
+Only the listed fields travel, and only to their owning player.
 
 ## Data for a player who is not here
+
+`Data.GetOffline` reads a user's stored profile without taking session ownership
+from any active server:
 
 ```luau
 local data = Twill.Data.GetOffline(userId)
 ```
 
-Read-only, and it does not take the session from whichever server holds it.
+The returned table is read-only.
 
 ## Write to a player who is not here
+
+`Data.Edit` updates a field by user ID across servers:
 
 ```luau
 local outcome = Twill.Data.Edit(userId, "main", "Coins", 500)
 ```
 
-The scope is `"main"` for the main profile, or the name of a branch. One of three
-routes is chosen for you: applied here if this server holds the session, sent to
-whichever server does, or left waiting in their saved data until a server next
-opens their session.
-**Nothing ever writes over a session it does not own.**
+Pass `"main"` for the main profile or a branch name. `Data` applies the edit
+locally if this server owns the session, delivers it via cross-server mail if
+another server owns it, or queues it in storage until the user next loads. It
+never overwrites an active session owned by another server.
 
-Check the [outcome](/reference/data/#outcome). `"unsupported"` means the value
-cannot survive a DataStore and needs [`Serialize.Encode`](/reference/serialize/)
-first. `"refused"` means the scope's `Validate` check rejected the result.
+Check the returned
+[outcome](/reference/data/#outcome-type):
+`"unsupported"` means the value needs
+[`Serialize.Encode`](/reference/serialize/)
+first, and `"refused"` means `Validate` rejected the new state.
 
 ## Move a large collection off the main profile
 
-A profile that loads on every join should stay small. Put rarely-read data in a
-branch.
+Keep the main profile small so joins stay fast. Move heavy or rarely read tables
+into named branches:
 
 ```luau
 Twill.Data.Configure({
@@ -219,12 +234,12 @@ local pets = Twill.Data.GetBranch(player, "Pets")
 	or Twill.Data.LoadBranch(player, "Pets")
 ```
 
-`GetBranch` does not yield. `LoadBranch` does.
+`GetBranch` returns immediately without yielding; `LoadBranch` yields to open
+the branch session if it is not loaded yet.
 
 ## Verify a write landed
 
-Most writes need no confirmation. When one does, such as before telling Roblox a
-purchase succeeded:
+Use `Data.SaveNow` when another system must wait until a write reaches storage:
 
 ```luau
 local landed = Twill.Data.SaveNow(player, function(saved)
@@ -232,7 +247,20 @@ local landed = Twill.Data.SaveNow(player, function(saved)
 end, 10)
 ```
 
-Only a save that read the data after the call counts, so a save already under
-way cannot confirm a change it never saw.
-[`Monetization`](/reference/monetization/) already does this for receipts. You
-do not need to repeat it there.
+Only a save that read `data` after `SaveNow` started counts toward the check, so
+an earlier in-flight autosave cannot confirm a newer change.
+[`Monetization`](/reference/monetization/)
+already handles this for developer product receipts.
+
+## Verify saves in Studio
+
+Enable **Studio Access to API Services** under **Game Settings → Security**.
+Without API access, Twill logs a warning and falls back to an in-memory mock
+store that discards data when the session stops.
+
+1. Press **Play** and mutate a field on join (such as `data.Visits += 1`).
+2. Stop the session, then press **Play** again.
+3. Confirm in Studio Output that `Visits` incremented to `2` and no
+   `[Twill.Data]` or `[Twill.Store]` errors appeared.
+4. Inspect live metadata from the server Command Bar with
+   `print(Twill.Data.Inspect(player.UserId, "main"))`.

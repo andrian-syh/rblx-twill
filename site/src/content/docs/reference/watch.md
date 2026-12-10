@@ -72,7 +72,7 @@ function Watch.Players(
 
 Throws when no callback is given.
 
-Inside a service, [`OnPlayerReady`](/reference/lifecycle/#the-player-pipeline)
+Inside a service, [`OnPlayerReady`](/reference/lifecycle/#the-player-pipeline-and-gate)
 does the same and additionally waits for the player's data. Reach for
 `Watch.Players` in code that is not a service, or where the player is wanted
 before their data exists.

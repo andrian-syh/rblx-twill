@@ -3,100 +3,97 @@ title: Store
 description: A DataStore key held by one server at a time, saved while it is held
 ---
 
-**Server only.** Requiring this from a client fails at the require, naming the
-module.
-
-`Twill.Store` is what [`Data`](/reference/data/) is built on. Reach for it
-directly only for keys that are not player data: a guild, a shared world, a
-leaderboard snapshot.
-
 ```luau
 local Store = require("@game/ServerScriptService/Twill/Store")
-
 local guilds = Store.New("Guilds", { Members = {}, Level = 1 })
 local keep = guilds:StartSessionAsync("guild-4812")
-
 keep.Data.Level += 1
 ```
 
-## Who may write
+**Server only.** Requiring this from a client fails at the require.
 
-A key records the server holding it and a load count. A write is accepted only
-when both still match the handle making it.
+`Twill.Store` is the locking store underneath [`Data`](/reference/data/). Reach
+for it directly for non-player keys such as guilds, shared worlds, or
+snapshots. See [Data and session lifecycle](/explanation/data-and-sessions/)
+for envelope structure and recovery details.
 
-The count is what protects a key from a server that stalled. That server still
-carries the right mark, so the mark alone would let it write over whoever took
-the key while it was gone. The count moved when the key changed hands, so the
-write is refused and the handle is told it lost the key.
+## Session ownership and handoff
 
-A handle that lost the key fires `OnSessionEnd` and answers `false` to every
-later `Save`.
+Every key stores its active holder mark and a monotonically increasing `Loads`
+count. Writes succeed only when both still match the handle. If another server
+takes the key after a stall, the stale server's write is rejected,
+`OnSessionEnd` fires, and later `Save` calls return `false`.
 
-## Taking a key somebody holds
-
-`StartSessionAsync` does not fail when another server holds the key. It waits,
-and takes the key if the wait runs out.
+`StartSessionAsync` waits rather than failing when another server holds a key:
 
 | Stage | What happens |
 | :--- | :--- |
 | First attempt | Registers a claim on the key and asks the holder to release it. |
-| While waiting | Re-reads the key every `LoadRepeat` seconds. |
-| After `StealAfter` | Takes the key, if the claim registered first is still standing. |
-| Any time | Takes the key at once if the holder has not written for `AssumeDead`. |
-| After `StartTimeout` | Gives up and answers `nil`. |
+| While waiting | Re-reads after `FirstRepeat`, then every `LoadRepeat` seconds. |
+| After `StealAfter` | Takes the key if the initial claim still stands. |
+| Any time | Takes the key immediately if the holder has not written for `AssumeDead`. |
+| After `StartTimeout` | Gives up and returns `nil`. |
 
-A claim that another server replaced does not take the key. That server waited
-too, and taking it would mean two servers reading the same wait as their turn.
+`Steal = true` skips waiting and takes the key immediately, risking the prior
+holder's unsaved changes. If the same server re-takes a key whose previous
+handle here still held unsaved changes, the new handle inherits a copy of them
+and closes the old handle.
 
-`Steal = true` skips all of it and takes the key immediately. It exists for
-recovery, not for ordinary use, and it can cost the holder unsaved changes.
+## Storage failures and closing
 
-A server that takes its own key again, while a handle here still held changes
-that were never written, starts the new handle from a copy of those changes.
-The older handle ends. A player who leaves during storage trouble and returns
-to the same server therefore finds what they had.
-
-## When storage fails
-
-Storage does not say whether a failed write landed. Every write here is safe
-to make again, so a failed one is tried again up to `Attempts` times, waiting
-longer each time.
+Failed storage calls retry up to `Attempts` times with randomised exponential
+backoff.
 
 | What fails | What the store does |
 | :--- | :--- |
-| An ordinary save | Answers `false`. The data stays held and goes with the next save. |
-| The last write of `EndSession` | Answers `false`, keeps the key held, and tries again every `LoadRepeat` seconds until it lands or another server takes the key. |
-| The last write while the server closes, or during `CloseAsync` | Keeps trying until the key is given up or the patience runs out. When the server closes, the log names how many keys were still held. |
-| A write whose outcome is unknown | Writes again. A change sent with `MessageAsync` is recognised and not added twice. |
-| The caller is stopped while waiting | The call still finishes and frees the key. |
+| Ordinary save | Returns `false`. Data stays held for the next save. |
+| Final write of `EndSession` | Returns `false`, keeps the key, and retries every `LoadRepeat` seconds until it lands or is taken. |
+| Final write on `BindToClose` or `CloseAsync` | Keeps retrying failed final writes until each key releases or 25 seconds run out (or `patience` in `CloseAsync`), and logs how many were still held. |
+| Write with unknown outcome | Retries safely; `MessageAsync` nonces prevent duplicate application. |
+| Caller thread cancelled | The in-flight write finishes and releases its key lock. |
 
-A value storage cannot keep, such as a number that is not finite, text that is
-not valid UTF-8, or an Instance, is found before storage is asked. The write is
-refused the way a `Validate` refusal is, and the log names the field.
-
-A handle's `Size` holds the length of what its last write stored. The store
-warns once per handle when that passes 3,000,000 of the 4,194,304 characters a
-key may hold.
+Unstorable values (non-finite numbers, invalid UTF-8, `Instance`, cyclic tables)
+are rejected before reaching DataStore, logging the offending field. Each
+handle's `Size` records its last encoded byte length and warns once past
+`3,000,000` of `4,194,304` characters.
 
 ## Mail
 
-`MessageAsync` writes a change into the key itself rather than sending it to a
-server. It lands whether or not any server is holding the key, and the server
-that next holds it receives it.
+`MessageAsync` writes a change directly into the key's queue whether or not a
+server holds it, and nudges any active holder. The holder receives queued items
+via `MessageHandler` on attachment and after every save; call `done()` to
+acknowledge an item so it is removed on the next save.
 
-The holder receives mail through `MessageHandler`, and only on a save. Call
-`done` inside the handler to mark a letter dealt with, or it arrives again on the
-next save.
+## Unreadable keys
 
-## Keys that hold something else
-
-Reading a key that holds a value this store did not write, one written in a
-newer envelope format than this Twill knows, or one whose data cannot be
-unpacked, is refused. The key is left exactly as it was,
-`Store.OnOverwrite` fires, and `StartSessionAsync` answers `nil` without
-retrying.
+If `StartSessionAsync` reads a value this store did not write, a newer envelope
+format, or data that fails to unpack, it leaves the key untouched, fires
+`Store.OnOverwrite`, and returns `nil` without retrying.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`Store.New`](#storenew) | `[Server]` | `Store` | Opens a store with template and config. |
+| [`Store:Check`](#storecheck) | `[Server]` | `(boolean, string?)` | Runs `Validate` without writing. |
+| [`Store:StartSessionAsync`](#storestartsessionasync) | `[Server]` | `Keep?` | Acquires a locked session handle for a key. |
+| [`Store:GetAsync`](#storegetasync) | `[Server]` | `Keep?` | Reads a key into a read-only handle. |
+| [`Store:VersionQuery`](#storeversionquery) | `[Server]` | `Query` | Returns a version history walk for a key. |
+| [`Store:MessageAsync`](#storemessageasync) | `[Server]` | `boolean` | Appends mail to a key for its holder. |
+| [`Store:RemoveAsync`](#storeremoveasync) | `[Server]` | `boolean` | Ends local handles and deletes a key. |
+| [`Store:CloseAsync`](#storecloseasync) | `[Server]` | `number` | Closes all sessions on this store and waits. |
+| [`Store.Reach`](#storereach) | `[Server]` | `Reach` | Reports current storage reachability. |
+| [`Store.AwaitReach`](#storeawaitreach) | `[Server]` | `Reach` | Yields until storage reachability settles. |
+| [`Store.IsStrained`](#storeisstrained) | `[Server]` | `boolean` | Reports whether repeated failures tripped strain. |
+| [`Store.IsClosing`](#storeisclosing) | `[Server]` | `boolean` | Reports whether server shutdown has started. |
+| [`Keep:IsActive`](#keepisactive) | `[Server]` | `boolean` | Reports whether this handle can still write. |
+| [`Keep:Save`](#keepsave) | `[Server]` | `boolean` | Saves immediately and waits for result. |
+| [`Keep:EndSession`](#keependsession) | `[Server]` | `boolean` | Saves once more and releases the key. |
+| [`Keep:SetAsync`](#keepsetasync) | `[Server]` | `boolean` | Writes back a read-only handle. |
+| [`Keep:Reconcile`](#keepreconcile) | `[Server]` | `()` | Fills missing template fields in `Data`. |
+| [`Keep:AddUserId`](#keepadduserid) | `[Server]` | `()` | Associates a user ID for GDPR removal. |
+| [`Keep:RemoveUserId`](#keepremoveuserid) | `[Server]` | `()` | Removes an associated user ID. |
+| [`Keep:MessageHandler`](#keepmessagehandler) | `[Server]` | `()` | Registers a handler for incoming key mail. |
 
 ### `Store.New`
 
@@ -113,20 +110,19 @@ function Store.New(name: string, template: { [string]: any }?, config: Config?):
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `name` | `string` | The DataStore name. |
-| `template` | `{ [string]: any }?` | What a key that was never written starts out holding. Copied, never held. |
-| `config` | `Config?` | What to change about how this store behaves. |
+| `template` | `{ [string]: any }?` | Initial data for unwritten keys. Copied on use. |
+| `config` | `Config?` | Optional behaviour and retry overrides. |
 
 **Returns**
 
-`Store` - The store. `Store.Mock` on it is the same store backed by memory that
-is forgotten when the server stops. Like storage, it refuses a transform that
-yields, so a `Validate` that waits fails in Studio rather than on a live server.
+`Store` - The store. `Store.Mock` is an in-memory stand-in that resets on
+shutdown and also rejects yielding transforms.
 
-Throws when the name is empty or is not text, and on a config that could not
-work: a field of the wrong type, a number that is not above zero, `Attempts`
-that is not whole, or `AssumeDead` no longer than `AutoSave`.
+Throws when `name` is empty or not text, or when a config field has the wrong
+type. Also throws on non-positive numbers, fractional `Attempts`, or
+`AssumeDead` less than or equal to `AutoSave`.
 
-### `Config`
+### Config options
 
 Every field is optional and falls back to the default.
 
@@ -142,10 +138,10 @@ Every field is optional and falls back to the default.
 | `Attempts` | `4` | Tries per storage call before it is reported failed. |
 | `Compress` | `false` | Whether the data travels packed. |
 | `Messaging` | `true` | Whether a holder listens for a request to release. |
-| `Validate` | none | A check `(data) -> (boolean, string?)` every write must pass. Runs inside the storage write: must not yield, may run more than once. |
+| `Validate` | none | Non-yielding `(data) -> (boolean, string?)` check run before writes. |
 
-Packing multiplies what fits under the key size ceiling and makes the stored
-value unreadable in the DataStore browser and in Open Cloud.
+Packing raises effective capacity under the key size limit but makes stored
+values unreadable in the DataStore browser and Open Cloud.
 
 ### `Store:Check`
 
@@ -159,12 +155,10 @@ function Store:Check(data: { [string]: any }): (boolean, string?)
 
 **Returns**
 
-`boolean` - `true` when the data may be written, and always when the store has
-no check.
+`boolean` - `true` when valid or when no check exists. `string?` - failure
+reason when refused.
 
-`string?` - Why it may not, when it may not.
-
-A check that raises is read as a refusal.
+A check that raises is treated as a refusal.
 
 ### `Store:StartSessionAsync`
 
@@ -181,18 +175,15 @@ function Store:StartSessionAsync(key: string, params: Params?): Keep?
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `key` | `string` | The key to take. At most 50 characters. |
-| `params.Cancel` | `(() -> boolean)?` | Asked before each attempt. Stops waiting when it answers `true`. |
-| `params.Steal` | `boolean?` | Takes the key at once, whoever holds it. |
+| `params.Cancel` | `(() -> boolean)?` | Polled before each attempt; stops waiting when `true`. |
+| `params.Steal` | `boolean?` | Takes the key immediately, whoever holds it. |
 
 **Returns**
 
-`Keep?` - The handle to work the key through, or `nil` when it could not be
-taken. Yields.
+`Keep?` - The session handle, or `nil` when taking failed or packing failed.
+Yields.
 
-Answers `nil` at once, with an error, when the data cannot be packed for
-writing.
-
-Throws when the key is empty, too long, or is not text.
+Throws when the key is empty, over 50 characters, or not text.
 
 ### `Store:GetAsync`
 
@@ -206,11 +197,10 @@ function Store:GetAsync(key: string): Keep?
 
 **Returns**
 
-`Keep?` - A handle over what the key holds, or `nil` when there was nothing to
-read. Yields.
+`Keep?` - A read-only handle, or `nil` when empty or unreadable. Yields.
 
-Nothing read this way saves on its own. `Save` refuses on it; `SetAsync` writes
-it back and gives up whatever session was on the key.
+`Save` and `EndSession` throw on read-only handles; use `SetAsync` to write
+them back.
 
 ### `Store:VersionQuery`
 
@@ -233,10 +223,8 @@ function Store:VersionQuery(key: string, direction: Enum.SortDirection?, from: D
 
 **Returns**
 
-`Query` - A walk. `Query:NextAsync` answers one version at a time as a read-only
-`Keep`, then `nil`. Yields.
-
-A stand-in store keeps no versions, so a walk on one answers `nil` at once.
+`Query` - Call `Query:NextAsync()` for each read-only `Keep`, then `nil`.
+Yields. Stand-in stores return `nil` immediately.
 
 ### `Store:MessageAsync`
 
@@ -252,10 +240,8 @@ function Store:MessageAsync(key: string, body: { [string]: any }): boolean
 
 `boolean` - Whether the change was left waiting on the key. Yields.
 
-Answers `false` when the key holds nothing, and when the server is closing.
-
-Costs two storage requests and one message. Sending one per player action will
-exhaust the request budget.
+Returns `false` when the key holds nothing or when the server is closing. Costs
+two storage requests and one cross-server message.
 
 ### `Store:RemoveAsync`
 
@@ -271,14 +257,14 @@ function Store:RemoveAsync(key: string): boolean
 
 `boolean` - Whether it was forgotten. Yields.
 
-Ends any handle this server holds on the key first, so nothing writes it back.
+Ends any local handle on the key first so nothing writes it back.
 
 ### `Store:CloseAsync`
 
 `[Server]`
 
 Ends every session this store holds on this server, and waits until each key
-is given up or the patience runs out.
+is given up or patience runs out.
 
 ```luau
 function Store:CloseAsync(patience: number?): number
@@ -288,17 +274,17 @@ function Store:CloseAsync(patience: number?): number
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `patience` | `number?` | Seconds to wait at most. 25 when left out. |
+| `patience` | `number?` | Seconds to wait at most. `25` when left out. |
 
 **Returns**
 
-`number` - How many keys were still held when the waiting ended. Yields.
+`number` - How many keys were still held when waiting ended. Yields.
 
-A last write that fails is tried again every `LoadRepeat` seconds while the
-patience lasts. Sessions other stores hold are left alone, and the store keeps
-taking new keys afterwards.
+Failed final writes keep retrying every `LoadRepeat` seconds until keys release
+or `patience` runs out, and logs how many were still held. Other stores stay
+unaffected, and this store keeps accepting new sessions afterwards.
 
-Throws when the patience is not a number of seconds above zero.
+Throws when `patience` is not a positive finite number.
 
 ### `Store.Reach`
 
@@ -310,7 +296,7 @@ Reports how far storage can be reached from this server.
 function Store.Reach(): "NotReady" | "NoInternet" | "NoAccess" | "Access"
 ```
 
-Only Studio has to work this out. A live server answers `Access`.
+Live servers report `Access`; Studio resolves probe reachability.
 
 ### `Store.AwaitReach`
 
@@ -324,8 +310,8 @@ function Store.AwaitReach(): "NotReady" | "NoInternet" | "NoAccess" | "Access"
 
 **Returns**
 
-The same answers as `Store.Reach`. `NotReady` only when the probe gave no answer
-within 20 seconds. Yields.
+`Reach` - Same values as `Store.Reach`, or `NotReady` if unanswered after 20
+seconds. Yields.
 
 ### `Store.IsStrained`
 
@@ -337,8 +323,8 @@ Reports whether storage has been failing often enough to stop leaning on it.
 function Store.IsStrained(): boolean
 ```
 
-True once five calls have failed within two minutes, and for two minutes after
-the last of them.
+True once five calls fail within two minutes, and stays true for two minutes
+after the last failure.
 
 ### `Store.IsClosing`
 
@@ -350,7 +336,7 @@ Reports whether this server is on its way down and taking no new keys.
 function Store.IsClosing(): boolean
 ```
 
-### Signals
+### Store signals
 
 | Signal | Fires with | When |
 | :--- | :--- | :--- |
@@ -358,9 +344,7 @@ function Store.IsClosing(): boolean
 | `Store.OnStrained` | `strained` | Repeated failure started or stopped. |
 | `Store.OnOverwrite` | `store`, `key` | A key held something this store cannot read. |
 
-## Keep
-
-The handle a taken key is worked through.
+### Keep fields and signals
 
 | Field | Type | Meaning |
 | :--- | :--- | :--- |
@@ -374,6 +358,7 @@ The handle a taken key is worked through.
 | `Loads` | `number` | The load count this handle took the key at. |
 | `Holder` | `{ Place, Job, Id }?` | Who held the key when this handle was made. |
 | `Fresh` | `boolean` | Whether the key held nothing before this handle took it. |
+| `Size` | `number` | Character length of the last encoded write (`0` until saved). |
 
 | Signal | Fires with | When |
 | :--- | :--- | :--- |
@@ -383,6 +368,8 @@ The handle a taken key is worked through.
 | `OnSessionEnd` | nothing | Once the key is no longer this handle's. |
 
 ### `Keep:IsActive`
+
+`[Server]`
 
 Reports whether writing to this key still reaches storage.
 
@@ -394,20 +381,21 @@ The answer is only good until the next yield.
 
 ### `Keep:Save`
 
+`[Server]`
+
 Saves now, rather than waiting for when the key would be saved anyway.
 
 ```luau
 function Keep:Save(): boolean
 ```
 
-Answers `false` when the handle is no longer active, when the write was
-refused, and when `Validate` refused the data. Yields. Throws on a key that was
-only read.
-
-A save asked for while another is still waiting to read the key joins it, so a
-burst of saves costs one write and every caller gets that write's answer.
+Returns `false` when inactive, rejected by storage, or refused by `Validate`.
+Concurrent saves asked before a write reads the key merge into one write.
+Yields. Throws on a read-only handle.
 
 ### `Keep:EndSession`
+
+`[Server]`
 
 Saves one last time and gives the key up, so the next server does not wait.
 
@@ -415,24 +403,27 @@ Saves one last time and gives the key up, so the next server does not wait.
 function Keep:EndSession(): boolean
 ```
 
-A second call answers `false` rather than writing again. When `Validate` refuses
-the data, the key is still given up, with the data it held before, and the call
-answers `false`. When storage fails the write, the call answers `false`, the key
-stays held, and the store [tries again](#when-storage-fails) on its own. Yields.
-Throws on a key that was only read.
+A second call returns `false`. When `Validate` refuses, the key still releases
+with its prior stored value and returns `false`. When storage fails, the call
+returns `false`, the key stays held, and the store retries automatically.
+Yields. Throws on a read-only handle.
 
 ### `Keep:SetAsync`
 
-Writes back a key that was only read, giving up whatever session was on it.
+`[Server]`
+
+Writes back a key that was only read, releasing any session held on it.
 
 ```luau
 function Keep:SetAsync(): boolean
 ```
 
-Answers `false` when `Validate` refuses the data. Yields. Throws on a key that
-was taken rather than read.
+Returns `false` when `Validate` refuses. Yields. Throws on a taken session
+handle.
 
 ### `Keep:Reconcile`
+
+`[Server]`
 
 Fills in whatever the template gained since the key was last written.
 
@@ -444,15 +435,21 @@ Existing values are left alone.
 
 ### `Keep:AddUserId`
 
-Associates a user with the key, which a request to be forgotten matches on.
+`[Server]`
+
+Associates a user with the key for GDPR erasure matching.
 
 ```luau
 function Keep:AddUserId(userId: number)
 ```
 
+Throws when `userId` is not a number.
+
 ### `Keep:RemoveUserId`
 
-Takes that association away again.
+`[Server]`
+
+Removes a user association from the key.
 
 ```luau
 function Keep:RemoveUserId(userId: number)
@@ -460,23 +457,26 @@ function Keep:RemoveUserId(userId: number)
 
 ### `Keep:MessageHandler`
 
-Sets what deals with changes sent to the key from somewhere else.
+`[Server]`
+
+Sets what deals with mail sent to the key from elsewhere.
 
 ```luau
 function Keep:MessageHandler(handler: (body: { [string]: any }, done: () -> ()) -> ())
 ```
 
-Letters waiting on the key are handed over as soon as the handler is set, and
-again after every save. Call `done` to mark one dealt with.
+Queued letters deliver immediately on attach and after every save. Call `done`
+to acknowledge each letter. Throws when `handler` is not a function.
 
 ## Limits
 
 | Limit | Value | Set by |
 | :--- | ---: | :--- |
 | Key length | 50 characters | Roblox |
-| Key size | 4 MB | Roblox |
+| Key size | 4,194,304 characters | Roblox |
+| Heavy key warning | 3,000,000 characters | `Twill` |
 | Metadata size | 300 characters | Roblox |
 | Letters per key | 1000 | `MaxMail` |
 | Tries per call | 4 | `Attempts` |
 | Tries per call while closing, including calls already retrying | 2 | Fixed |
-| Wait for writes while closing | 25 seconds | Fixed |
+| Wait for writes while closing (`BindToClose` / `CloseAsync`) | 25 seconds | Fixed |

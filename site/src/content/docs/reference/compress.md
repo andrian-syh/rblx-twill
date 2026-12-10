@@ -8,16 +8,16 @@ local Compress = require("@game/ReplicatedStorage/Twill").Compress
 
 local packed = Compress.Encode(bigTable)
 MessagingService:PublishAsync("Topic", packed)
-
 local original = Compress.Decode(packed)
 ```
 
 What comes out is text, so it survives every transport that carries JSON:
 DataStores, MessagingService, MemoryStore, attributes, remotes.
 
-Underneath, a serializer turns the value into bytes and a dictionary coder
-(LZW) shrinks them, both of them Twill's own. Their output is not valid UTF-8 and is refused
-by every one of those transports, which is the trap this module exists to close.
+Underneath, a serialiser turns the value into bytes and a dictionary coder
+(LZW) shrinks them, both of them Twill's own. Their output is not valid UTF-8
+and is refused by every one of those transports, which is the trap this module
+exists to close.
 
 Roblox values are handled natively, so [`Serialize`](/reference/serialize/) is
 not needed first.
@@ -35,7 +35,7 @@ accepts costs more than the byte it replaced, whatever alphabet is used.
 The packed form starts with `~`, a character no JSON value can begin with, which
 is how `Decode` tells the two apart.
 
-Compression itself is tried only once the serialized bytes reach 128, and kept
+Compression itself is tried only once the serialised bytes reach 128, and kept
 only when it comes out smaller. Below that the compressor cannot win, so it is
 not run at all.
 
@@ -66,6 +66,12 @@ This matters most for saved data.
 
 Where any of that matters, use [`Serialize`](/reference/serialize/) instead,
 which is exact.
+
+## Transport ceilings still apply
+
+Every transport imposes its own limit on the result, and the result is text.
+Check the limit for the one you are sending through before assuming it fits. See
+[Platform limits](/reference/platform-limits/).
 
 ## API
 
@@ -121,12 +127,6 @@ as `nil`, so a corrupted field is a missing value rather than a broken caller.
 The reader never reads past the length the payload declares, and refuses a
 cyclic or over-deep branch on the way back out, so untrusted input costs a `nil`
 rather than a fault.
-
-## Transport ceilings still apply
-
-Every transport imposes its own limit on the result, and the result is text.
-Check the limit for the one you are sending through before assuming it fits. See
-[Platform limits](/reference/platform-limits/).
 
 ## Limits
 

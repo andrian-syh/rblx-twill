@@ -1,0 +1,45 @@
+---
+import Diagram from '../Diagram.astro';
+---
+
+<Diagram
+	label="Data and Store session locking, migrations, and safe BindToClose persistence"
+	caption="Store claims an envelope lock before running Data migrations and keeps retrying shutdown writes until released or the 25 second budget expires."
+>
+	<svg viewBox="0 0 760 236" width="100%" role="img" aria-label="Data and Store session lifecycle diagram">
+		<defs>
+			<marker id="arr-data" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+				<path d="M 0 1 L 10 5 L 0 9 z" class="diag-arrowhead" />
+			</marker>
+		</defs>
+
+		<rect x="20" y="25" width="160" height="82" rx="6" class="diag-box" />
+		<text x="34" y="50" class="diag-title">1. Claim Session</text>
+		<text x="34" y="70" class="diag-mono">UpdateAsync lock</text>
+		<text x="34" y="88" class="diag-sub">Foreign lock -&gt; kick</text>
+
+		<rect x="210" y="25" width="160" height="82" rx="6" class="diag-box" />
+		<text x="224" y="50" class="diag-title">2. Migrate &amp; Fill</text>
+		<text x="224" y="70" class="diag-mono">Run copy on older v</text>
+		<text x="224" y="88" class="diag-sub">Template fills gaps</text>
+
+		<rect x="400" y="25" width="160" height="82" rx="6" class="diag-box-ok" />
+		<text x="414" y="50" class="diag-title">3. Active Session</text>
+		<text x="414" y="70" class="diag-mono">Data.Transact() ok</text>
+		<text x="414" y="88" class="diag-sub">Validate before keep</text>
+
+		<rect x="590" y="25" width="150" height="82" rx="6" class="diag-box-accent" />
+		<text x="604" y="50" class="diag-title">4. Release / Close</text>
+		<text x="604" y="70" class="diag-mono">CloseAsync(wait)</text>
+		<text x="604" y="88" class="diag-sub">Retry &lt;= 25s on fail</text>
+
+		<line x1="180" y1="66" x2="210" y2="66" class="diag-line" marker-end="url(#arr-data)" />
+		<line x1="370" y1="66" x2="400" y2="66" class="diag-line-ok" marker-end="url(#arr-data)" />
+		<line x1="560" y1="66" x2="590" y2="66" class="diag-line-accent" marker-end="url(#arr-data)" />
+
+		<rect x="20" y="135" width="720" height="80" rx="6" class="diag-panel" />
+		<text x="38" y="159" class="diag-title">Rollback &amp; Offline Safety</text>
+		<text x="38" y="180" class="diag-mono">Ahead-of-server version stays untouched | Failed load kicks player safely</text>
+		<text x="38" y="199" class="diag-mono">Studio without API access falls back to ephemeral in-memory stores</text>
+	</svg>
+</Diagram>

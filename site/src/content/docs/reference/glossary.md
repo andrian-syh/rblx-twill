@@ -39,7 +39,7 @@ what it usually does.
 | :--- | :--- |
 | **Template** | The shape a new profile starts as. Fields missing from an existing profile are filled in from it on load, so adding a field later needs nothing else. |
 | **Migration** | A function keyed by the version it **produces**, so `[2]` upgrades a version 1 profile. They run in ascending order and only on profiles that already hold data. |
-| **Branch** | A separate store for player data that does not need loading on every join, with its own template, version, and migrations. See [`Data`](/reference/data/#branches). |
+| **Branch** | A separate store for player data that does not need loading on every join, with its own template, version, and migrations. See [`Data`](/reference/data/#versions-migrations-and-branches). |
 | **Scope** (data) | The name of one store belonging to a user: `"main"` for the primary profile, or a branch name. Used by `Data.Edit`, `Data.Reset`, and the admin console. |
 | **Session** | `Store`'s hold on a key. One server at a time, which is what stops two servers writing over each other. Losing it mid-play costs the player their place on that server rather than their progress. |
 | **Outcome** | The typed value returned by `Data.Edit` and `Data.Reset`, naming what actually happened instead of a boolean that hides the reason. |

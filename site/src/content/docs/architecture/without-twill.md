@@ -3,8 +3,9 @@ title: Use Weave without Twill
 description: Keep the folder map and the rules on another framework, another library, or none
 ---
 
-The folder map and the twelve rules name no Twill function. Twill fills one
-layer, the foundation, and this guide replaces that layer.
+The folder map and twelve rules name no Twill function. Twill fills only the
+foundation layer, so another framework, library set, or plain loader can
+replace it.
 
 It applies when a project uses another framework, a set of separate libraries,
 or plain modules.
@@ -61,8 +62,8 @@ for _, entry in entries do
 end
 ```
 
-For the client, use the same code in the `Client` local script with
-`folder` set to `ReplicatedStorage:WaitForChild("Client"):WaitForChild("Controllers")`.
+For the client, put the same code in `Client` and point `folder` to
+`ReplicatedStorage:WaitForChild("Client"):WaitForChild("Controllers")`.
 
 The loader has no player gate. Give the data service a `Start` that connects
 `PlayerAdded`, and have it call the other entries once a player's data exists.

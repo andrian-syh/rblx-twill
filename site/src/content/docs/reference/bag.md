@@ -5,9 +5,7 @@ description: Holds what a system made and closes all of it, newest first
 
 ```luau
 local Bag = require("@game/ReplicatedStorage/Twill").Bag
-
 local bag = Bag.new()
-
 bag:Connect(part.Touched, onTouched)
 bag:Add(model)
 bag:Destroy()
@@ -67,6 +65,29 @@ answers `nil`. A bag can be attached to one instance at a time; attaching again
 detaches first.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`Bag.new`](#bagnew) | `[Server]` \| `[Client]` | `Bag` | Makes an empty bag. |
+| [`Bag.Is`](#bagis) | `[Server]` \| `[Client]` | `boolean` | Reports whether a value is a bag. |
+| [`Bag:Add`](#bagadd) | `[Server]` \| `[Client]` | `T` | Holds an object until the bag closes. |
+| [`Bag:Connect`](#bagconnect) | `[Server]` \| `[Client]` | `any` | Connects a signal and holds the connection. |
+| [`Bag:Once`](#bagonce) | `[Server]` \| `[Client]` | `any` | Connects a signal for one firing. |
+| [`Bag:Task`](#bagtask) | `[Server]` \| `[Client]` | `thread` | Spawns a thread cancelled on close. |
+| [`Bag:Delay`](#bagdelay) | `[Server]` \| `[Client]` | `thread` | Schedules a thread cancelled on close. |
+| [`Bag:Bind`](#bagbind) | `[Client]` | `()` | Binds to render step until close. |
+| [`Bag:Clone`](#bagclone) | `[Server]` \| `[Client]` | `T` | Clones an instance and holds the copy. |
+| [`Bag:Extend`](#bagextend) | `[Server]` \| `[Client]` | `Bag` | Creates a child bag inside this one. |
+| [`Bag:Get`](#bagget) | `[Server]` \| `[Client]` | `any` | Returns what is held under a key. |
+| [`Bag:Remove`](#bagremove) | `[Server]` \| `[Client]` | `boolean` | Closes and removes one entry. |
+| [`Bag:Release`](#bagrelease) | `[Server]` \| `[Client]` | `boolean` | Removes one entry without closing it. |
+| [`Bag:Count`](#bagcount) | `[Server]` \| `[Client]` | `number` | Returns the number of held entries. |
+| [`Bag:IsEmpty`](#bagisempty) | `[Server]` \| `[Client]` | `boolean` | Reports whether the bag is empty. |
+| [`Bag:IsDestroyed`](#bagisdestroyed) | `[Server]` \| `[Client]` | `boolean` | Reports whether the bag is destroyed. |
+| [`Bag:AttachTo`](#bagattachto) | `[Server]` \| `[Client]` | `any` | Closes the bag when an instance is destroyed. |
+| [`Bag:Detach`](#bagdetach) | `[Server]` \| `[Client]` | `()` | Detaches from any watched instance. |
+| [`Bag:Clean`](#bagclean) | `[Server]` \| `[Client]` | `()` | Closes held entries and keeps the bag usable. |
+| [`Bag:Destroy`](#bagdestroy) | `[Server]` \| `[Client]` | `()` | Closes held entries and marks the bag unusable. |
 
 ### `Bag.new`
 

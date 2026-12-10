@@ -3,10 +3,9 @@ title: Decisions
 description: Why Weave has the shape it has, what was turned down, and what the evidence does and does not show
 ---
 
-Weave is the set of practices that Roblox, three other engines, and the
-software architecture literature agree on, reduced to what holds on Roblox
-without a build step. This page records each decision with its reason and its
-cost, so a team that departs from one knows what it gives up.
+Weave distils practices shared by Roblox, three other engines, and architecture
+literature into rules that work without a build step. Each decision below lists
+its reason and cost, so teams departing from one know the trade-off.
 
 ## What the sources agree on
 
@@ -23,9 +22,9 @@ each Weave rule comes from one of them.
 
 ## What the evidence shows
 
-One rule rests on measurement. Studies of large Java, C#, and C++ systems found
-that modules in a dependency cycle hold most of the defects, and that a cycle is
-rarely removed once it exists. That supports R5.
+One rule rests on empirical measurement. Studies of large Java, C#, and C++
+systems found that dependency cycles hold most defects and rarely disappear once
+introduced. That supports R5.
 
 The other rules rest on the argument of the people who proposed them and on
 their use in shipped engines. No study measures feature folders against layer
@@ -39,11 +38,10 @@ the rules as engineering judgement that many independent sources share.
 An entry is one `ModuleScript` in `Services` or `Controllers`. Its private code
 is in `Modules/<Feature>`.
 
-The alternative was one folder per feature, holding the entry and its private
-code together. `Lifecycle` boots every module in the folder it is given and does
-not search a nested folder, so a feature folder would need a second way to
-discover entries. The flat form needs none, and the boot folder reads as the
-list of features.
+The alternative was one folder per feature holding both entry and private code.
+`Lifecycle` only boots direct children of its target folder, so nested folders
+would need a second discovery rule. The flat form keeps the boot folder as a
+feature index.
 
 **Cost.** A feature's entry and its private code are in two folders.
 
@@ -86,10 +84,9 @@ and nothing else. The command bar needs no install and works in Studio alone.
 
 ### The rules in a module in the place
 
-`README` is a `ModuleScript` in `ServerScriptService`. A team that works in
-Studio alone has no repository to hold a file, and a module in the place is
-open in the editor people already use. It is on the server so it does not
-replicate.
+`README` is a `ModuleScript` in `ServerScriptService`. Studio-only teams have no
+repository for a Markdown file, so a server module keeps rules in the editor
+without replicating to clients.
 
 ## Turned down
 
@@ -109,8 +106,8 @@ replicate.
 
 ## What Weave does not cover
 
-Interface architecture, the model inside a feature, matchmaking, testing
-strategy, and asset naming. Each depends on the game.
+Weave leaves interface architecture, internal feature structure, matchmaking,
+testing strategy, and asset naming to each game.
 
 ## Sources
 

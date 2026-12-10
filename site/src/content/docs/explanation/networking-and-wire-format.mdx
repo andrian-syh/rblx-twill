@@ -1,0 +1,177 @@
+---
+title: Networking and wire format
+description: Why Net screens before decoding, how length framing isolates corrupt calls, and why Replication pushes deltas
+---
+
+import NetScreeningDiagram from '../../../components/diagrams/NetScreeningDiagram.astro';
+import ReplicationFlowDiagram from '../../../components/diagrams/ReplicationFlowDiagram.astro';
+
+`Net` and `Replication` both sit in `ReplicatedStorage` and
+`ServerScriptService`. Both split shared wire formats from server-side
+enforcement. See
+[`Net`](/reference/net/) and
+[`Replication`](/reference/replication/) for the full API tables.
+
+## Compiled declarations keep types off the wire
+
+Both sides run the same `Net.Declare` and `Net.DeclareUnreliable` calls at load.
+`Codec` compiles each argument list once into a matching pair of reader and
+writer functions.
+
+Because both sides share that compiled table, type tags and field names do not
+travel for declared shapes:
+
+- `Types.Struct` writes only field values in fixed order, omitting keys.
+- `Types.Enum` and `Types.Static` send an index into the closed set instead of
+  names or strings.
+- `Types.Array` of booleans, fixed-width numbers, or strings packs as one run
+  without per-element headers.
+
+Clashing redeclarations of the same remote name raise at load time instead of
+letting two scripts encode and decode the same identifier with incompatible
+codecs.
+
+`Types.Any` is the fallback when a call cannot declare a fixed shape. Each value
+inside `Types.Any` carries its own type tag, so `Codec` bounds the tree. Client
+payloads stop at depth `16`, `4096` parts, `4096` table entries, and `65536`
+string bytes; server payloads allow depth `64`, `1048576` parts, `65535` table
+entries, and `1048576` string bytes.
+
+## Why readiness does not wait for every remote
+
+The server assigns each declared remote a numeric `Id` and replicates those IDs
+to clients. A client can send as soon as the two shared transport remotes
+(`TwillNet` and `TwillNetUnreliable`) exist locally.
+
+`Net.IsReady`, `Net.OnReady`, and `Net.AwaitReady` report that transport
+connection instead of waiting for every declared remote to receive an ID. If
+readiness waited for every remote name, one remote declared only on the client
+would stall the entire network layer.
+
+Reliable calls on a remote that still lacks its server ID are buffered locally
+up to `64` calls per remote, dropping the oldest when full, and flushed once
+the ID arrives. Unreliable calls made before connection or numbering drop
+immediately, because stale cosmetic state has no value once newer frames arrive.
+
+## Batching and per-call length framing
+
+Calls queued during a frame go into a per-target `Frame.Writer` and flush on
+`RunService.Heartbeat` (every frame on the server, every `1/60` second on the
+client). Up to `200` calls ride inside one engine message, capped at `60 KB`
+from the server, `16 KB` from a client, and `880` bytes on the unreliable
+channel.
+
+Fan-out calls (`FireClients`, `FireAllClients`, `FireAllExcept`) encode once
+into a shared buffer and copy raw bytes into each player's writer when no
+`Instance` is present. When a call carries an `Instance`, `Frame.Reference` maps
+each instance to a per-message index in the sidecar `refs` table, so those
+calls encode per player.
+
+Every call inside a batched message opens with a 2-byte `eventId` and a 2-byte
+body length (using `0xFFFF` as an escape marker before a 4-byte length when a
+body reaches `65535` bytes).
+
+That length header gives `Frame.Next` the exact `bodyEnd` offset before a
+single argument byte is read, creating two isolation properties:
+
+1. **Pre-decode skipping.** When steps 1 to 6 refuse a call, `Transport` jumps
+   `reader.Offset` straight to `bodyEnd` without touching the body bytes.
+2. **Corrupt sibling containment.** If decoding or dispatching one call errors,
+   such as a truncated payload hitting `Frame.Need` or a bad varint, `pcall`
+   catches the failure, records `Unreadable`, and advances to `bodyEnd`. Every
+   subsequent call in the same batched message still runs.
+
+## Why Net screens before decoding
+
+`Net.Handle` orders its nine checks from cheapest to most expensive so flooded
+or unauthorised traffic is dropped before CPU or memory is spent decoding
+arguments or running game queries.
+
+<NetScreeningDiagram />
+
+1. **Message weight (`Admit`).** Before opening `Frame.Reader`, the server
+   charges raw buffer bytes, `16` bytes per `Instance` reference, and `40`
+   bytes of message overhead against the player's `8000` bytes/s bucket (`24000`
+   burst). Charging instance references blocks a tiny buffer from smuggling an
+   unbounded `refs` list for free.
+2. **Presence.** Messages from a player no longer parented under `Players` drop
+   without logging.
+3. **Declared and served.** Unknown remote IDs and unserved remotes stop here.
+4. **Channel match.** Calls arriving on `TwillNetUnreliable` for a reliable
+   remote, or on `TwillNet` for an unreliable remote, are refused as `Channel`.
+5. **`MinimumRank`.** Checked before deducting per-remote rate allowance so
+   unprivileged callers cannot exhaust shared or diagnostic paths.
+6. **Mandatory `Rate`.** Every handled remote receives a per-player token
+   bucket (defaulting to `20` calls/s). Metering cannot be left off.
+7. **Wire decode.** Arguments decode only after steps 1 to 6 pass. In server
+   strict mode, `Codec` and `Any` reject non-finite floats (`NaN` or infinity)
+   and invalid UTF-8 unless declared `Types.Unchecked`, reject unknown `Enum` or
+   `Static` indices, and bound lengths against `bodyEnd`.
+8. **`Schema`.** Positional [`Schema`](/reference/schema/) rules validate
+   ranges and table shapes that wire types do not encode.
+9. **`Validate`.** Game-state checks (ownership, distance, cooldowns) run last
+   because only game code knows their cost.
+
+### Refusals, replies, and log amplification
+
+A call turned away in steps 1 to 6 was never decoded, so `Net` has no decoded
+arguments to hand to `Reject`. Replying remotes (`Ask` and `TryAsk`) still
+receive a `Refused` status packet carrying no values so the client's waiting
+thread resumes cleanly instead of hanging until timeout.
+
+Logging every refused packet would let a spammer flood the server log.
+`NetServer` throttles refusal warnings with `Limit.Throttle` to at most one
+report every `5` seconds per player and remote, printing how many calls were
+suppressed in between.
+
+Client-to-server questions (`Ask` and `TryAsk`) never trust incoming call IDs
+to route arbitrary server threads. Clients store pending questions in a local
+table keyed by their own generated ID and verify that the server's reply names
+the matching remote. On the server, questions execute on reused lent coroutines
+(`16` open per player at most, `10`-second reply deadline) so one yielding
+handler never stalls other calls in the same message.
+
+## Why Replication is strictly delta push
+
+`Replication` offers no pull API and no client-to-server mutation path. The
+server publishes state with `Set`, `SetFor`, `SetPath`, `Increment`, and
+`Mutate`, while the client reads a local table that updates only from server
+pushes.
+
+<ReplicationFlowDiagram />
+
+The client's sole outbound packet is `TwillReplicationReady` (rate-limited on
+the server to `2` calls/s per player), sent once the client connects to ask for
+its initial snapshot. From then on, `Replication` runs on a `0.1`-second flush
+cycle.
+
+### Private baseline copies and commit-on-send
+
+Each player session keeps a private `Baseline` table (a deep copy via
+`Delta.copy`) recording what that player received. On each flush, dirty keys
+diff against `Baseline` using `Delta.generate`:
+
+- Unchanged keys produce no patch and send zero bytes.
+- Nested tables diff recursively, so updating `Stats.Coins` inside a large
+  profile transmits only the changed leaf and a sentinel string
+  (`"\0twill:removed\0"`) for deleted fields.
+- Each key travels as its own `TwillReplicationPatch` call. An oversized or
+  unencodable key logs an error and holds back only itself.
+
+`session.Baseline[key]` updates only when `Packets.Patch:FireClient` returns
+`true`. If a key fails to write to the wire, `Baseline` remains at the last
+state the client holds, so the next write diffs against reality instead of a
+lost snapshot.
+
+### Read-only views and write guards
+
+On both server and client, `Replication.Get` and `Replication.GetFor` hand back
+the held table directly without copying, avoiding per-frame allocation when HUD
+code reads values on `Heartbeat`. Callers must treat returned tables as read
+only, because mutating them in place corrupts the local cache or bypasses dirty
+tracking.
+
+To protect invariants on guarded keys, `SetValidator` covers every write path:
+`Set`, `SetPath`, `Increment`, `Mutate`, and their `For` twins. Path edits and
+`Mutate` transforms run on a copy whenever a validator is registered, leaving
+live published state untouched if the validator rejects or throws.

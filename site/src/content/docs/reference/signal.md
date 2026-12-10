@@ -5,13 +5,8 @@ description: Every listener runs, and none of them can stop the rest
 
 ```luau
 local Signal = require("@game/ReplicatedStorage/Twill").Signal
-
 local roundEnded = Signal.new<<(winner: Player, score: number) -> ()>>()
-
-roundEnded:Connect(function(winner, score)
-	announce(winner, score)
-end)
-
+roundEnded:Connect(function(winner, score) announce(winner, score) end)
 roundEnded:Fire(player, 12)
 ```
 
@@ -54,13 +49,30 @@ rather than running out of stack somewhere less obvious.
 `Wait` parks the calling thread until the signal fires, and hands back what it
 was fired with.
 
-A timeout is a number of seconds. When it runs out, `Wait` returns nothing rather
-than staying parked.
+A timeout is a number of seconds. When it runs out, `Wait` returns nothing
+rather than staying parked.
 
 `Destroy` and `DisconnectAll` wake every parked thread with nothing. A thread
 waiting on a signal is never stranded by that signal going away.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| [`Signal.new`](#signalnew) | `[Server]` \| `[Client]` | `Signal<Called>` | Makes a new signal. |
+| [`Signal.wrap`](#signalwrap) | `[Server]` \| `[Client]` | `Signal<Called>` | Wraps an `RBXScriptSignal`. |
+| [`Signal.Is`](#signalis) | `[Server]` \| `[Client]` | `boolean` | Reports whether a value is a signal. |
+| [`Signal:Connect`](#signalconnect) | `[Server]` \| `[Client]` | `Connection` | Connects a listener. |
+| [`Signal:Once`](#signalonce) | `[Server]` \| `[Client]` | `Connection` | Connects a single-firing listener. |
+| [`Signal:Wait`](#signalwait) | `[Server]` \| `[Client]` | `...any` | Yields until the signal fires or times out. |
+| [`Signal:Fire`](#signalfire) | `[Server]` \| `[Client]` | `()` | Calls all connected listeners. |
+| [`Signal:Count`](#signalcount) | `[Server]` \| `[Client]` | `number` | Returns the connected listener count. |
+| [`Signal:IsEmpty`](#signalisempty) | `[Server]` \| `[Client]` | `boolean` | Reports whether zero listeners are connected. |
+| [`Signal:IsDestroyed`](#signalisdestroyed) | `[Server]` \| `[Client]` | `boolean` | Reports whether the signal is destroyed. |
+| [`Signal:DisconnectAll`](#signaldisconnectall) | `[Server]` \| `[Client]` | `()` | Disconnects all listeners and wakes waiters. |
+| [`Signal:Destroy`](#signaldestroy) | `[Server]` \| `[Client]` | `()` | Destroys the signal and disconnects all listeners. |
+| [`Connection:Disconnect`](#connectiondisconnect) | `[Server]` \| `[Client]` | `()` | Disconnects one listener. |
+| [`Connection:Reconnect`](#connectionreconnect) | `[Server]` \| `[Client]` | `()` | Reconnects a disconnected listener at the end. |
 
 ### `Signal.new`
 
@@ -207,7 +219,7 @@ function Signal:Destroy()
 
 Does nothing the second time.
 
-## Connection
+### `Connection` fields
 
 | Field | Type | Meaning |
 | :--- | :--- | :--- |

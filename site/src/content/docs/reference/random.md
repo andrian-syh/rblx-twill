@@ -10,16 +10,16 @@ local prize = Random.Pick(lootTable)
 local code = Random.Id(16)
 ```
 
-Server only, because an outcome a client can draw is an outcome it can choose.
+**Server only.** Requiring this from a client fails at the require.
 
-Every draw comes from a cryptographic generator rather than from `math.random`,
-so knowing every earlier result says nothing about the next one.
+Every draw comes from a cryptographic generator rather than `math.random`, so
+earlier results reveal nothing about the next.
 
 ## Rounds
 
 A round makes an outcome auditable. Publish its commitment before anything is
-drawn, reveal the seed afterwards, and the result is provably older than the
-announcement.
+drawn, then reveal the seed afterwards so anyone can verify the sequence came
+from a seed fixed in advance.
 
 ```luau
 local round = Random.Commit()
@@ -30,35 +30,46 @@ local prize = round:Pick(lootTable)
 announce(round:Reveal())
 ```
 
-Anyone checks it with `Random.Verify(commitment, seed)` and then replays the
-same draws with `Random.Replay(seed)`.
+Call `Random.Verify(commitment, seed)` to check the seed against the
+commitment, and `Random.Replay(seed)` to reproduce the draws.
 
-A round holds 32 seed bytes. Its commitment is the SHA256 of those bytes, and
-its reveal is the same bytes as hexadecimal. Draws come from keyed Blake3 over
-the seed, 64 bytes of stream at a time, so any implementation of Blake3
-reproduces them.
+A round holds 32 seed bytes. Its commitment is the SHA-256 hash of those bytes,
+and its reveal is those bytes as hexadecimal. Draws read from keyed Blake3
+over the seed in 64-byte blocks, so any Blake3 implementation reproduces them.
 
-The stream is ordered. Replaying a different sequence of calls produces a
-different sequence of results, and the audit then fails for a reason that has
-nothing to do with honesty.
-
-For the full flow, see
+The stream is ordered. Replaying calls in a different order produces different
+results. For the full flow, see
 [Run a draw a player can audit](/guides/provably-fair-draws/).
 
 ## Even draws only
 
-`Pick` and `Shuffle` treat every entry as equally likely. For a table where some
-entries come up more often than others, use [`Chance`](/reference/chance/),
-which takes a round from here and draws from its stream, so a weighted outcome
-is as auditable as an even one.
+`Pick` and `Shuffle` treat every entry as equally likely. For weighted draws,
+use [`Chance`](/reference/chance/), which accepts a round from this module so
+weighted outcomes stay auditable.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Random.Bytes` | `[Server]` | `buffer` | Generate cryptographic random bytes |
+| `Random.Int` | `[Server]` | `number` | Draw an unbiased integer in `[min, max]` |
+| `Random.Number` | `[Server]` | `number` | Draw a floating-point number in `[min, max)` |
+| `Random.Pick` | `[Server]` | `T` | Pick one uniform item from an array |
+| `Random.Shuffle` | `[Server]` | `{ T }` | Shuffle an array in place uniformly |
+| `Random.Id` | `[Server]` | `string` | Generate an alphanumeric random identifier |
+| `Random.Commit` | `[Server]` | `Round` | Start an auditable committed round |
+| `Random.Replay` | `[Server]` | `Round` | Reopen a revealed round from its seed |
+| `Random.Verify` | `[Server]` | `boolean` | Verify a revealed seed against a commitment |
+| `Round:Int` | `[Server]` | `number` | Draw an unbiased integer from the round |
+| `Round:NextNumber` | `[Server]` | `number` | Draw a 53-bit fraction from the round |
+| `Round:Pick` | `[Server]` | `T` | Pick one uniform item from the round |
+| `Round:Reveal` | `[Server]` | `string` | Return the round's hexadecimal seed |
 
 ### `Random.Bytes`
 
 `[Server]`
 
-Returns the requested number of bytes that nobody can predict.
+Returns the requested number of unpredictable bytes.
 
 ```luau
 function Random.Bytes(count: number): buffer
@@ -68,13 +79,13 @@ function Random.Bytes(count: number): buffer
 
 `buffer` - That many unpredictable bytes.
 
-Throws when the count is not a whole number of zero or more.
+Throws when `count` is not a whole number of zero or more.
 
 ### `Random.Int`
 
 `[Server]`
 
-Returns a whole number between the bounds, both of them reachable.
+Returns a whole number between `min` and `max`, inclusive.
 
 ```luau
 function Random.Int(min: number, max: number): number
@@ -82,21 +93,17 @@ function Random.Int(min: number, max: number): number
 
 **Returns**
 
-`number` - A value between the bounds, every one equally likely.
+`number` - A uniform integer in `[min, max]`.
 
-Throws on fractional bounds, an inverted pair, or a span wider than 32 bits.
-`min == max` is legal and returns that value.
-
-Values that do not divide evenly into the generator's word are drawn again
-rather than folded, because folding makes the low outcomes likelier than the
-high ones. That is the bias a loot table must not have, and it is why the span
-is bounded.
+Throws on fractional bounds, `max < min`, or a span wider than 32 bits.
+`min == max` returns that value. Values outside an even multiple of the span
+are rejected and redrawn so low outcomes are never favoured over high ones.
 
 ### `Random.Number`
 
 `[Server]`
 
-Returns a fraction between the bounds.
+Returns a number between the bounds.
 
 ```luau
 function Random.Number(min: number?, max: number?): number
@@ -106,20 +113,20 @@ function Random.Number(min: number?, max: number?): number
 
 | Name | Type | Description |
 | :--- | :--- | :--- |
-| `min` | `number?` | Lowest value that may come back. Zero when left out. |
-| `max` | `number?` | Highest value that may come back. One when left out. |
+| `min` | `number?` | Lower bound. Zero when omitted. |
+| `max` | `number?` | Upper bound. One when omitted. |
 
 **Returns**
 
-`number` - A value between the bounds.
+`number` - A value in `[min, max)`.
 
-Throws when either bound is given and is not finite.
+Throws when either provided bound is not finite.
 
 ### `Random.Pick`
 
 `[Server]`
 
-Returns one entry of a list, every entry equally likely.
+Returns one entry from a list, each equally likely.
 
 ```luau
 function Random.Pick<T>(list: { T }): T
@@ -127,7 +134,7 @@ function Random.Pick<T>(list: { T }): T
 
 **Returns**
 
-`T` - One of them.
+`T` - One entry from `list`.
 
 Throws when the list is empty.
 
@@ -135,7 +142,7 @@ Throws when the list is empty.
 
 `[Server]`
 
-Reorders a list, every ordering equally likely.
+Reorders a list in place, every permutation equally likely.
 
 ```luau
 function Random.Shuffle<T>(list: { T }): { T }
@@ -143,13 +150,10 @@ function Random.Shuffle<T>(list: { T }): { T }
 
 **Returns**
 
-`{ T }` - That same list, reordered.
+`{ T }` - The same list, reordered.
 
-Throws when given something other than a table.
-
-This reorders in place. The list handed in is the list handed back, so anything
-else holding it sees the new order too. Shuffling a shared loot table rearranges
-it for every later reader. Copy it first when the original order matters:
+Throws when given anything other than a table. Because it mutates in place,
+clone shared tables before shuffling:
 
 ```luau
 local order = Random.Shuffle(table.clone(LOOT))
@@ -159,7 +163,7 @@ local order = Random.Shuffle(table.clone(LOOT))
 
 `[Server]`
 
-Returns text of the given length that nobody can guess ahead of time.
+Returns random alphanumeric text of the given length.
 
 ```luau
 function Random.Id(length: number): string
@@ -167,12 +171,10 @@ function Random.Id(length: number): string
 
 **Returns**
 
-`string` - Text of that length, drawn from an alphabet of 62 letters and digits.
+`string` - Text of that length drawn from 62 letters and digits.
 
-Throws when the length is not a whole number above zero.
-
-Length is the only thing that decides how hard it is to guess. Use it for redeem
-codes, session ids, and the [`Token`](/reference/token/) secret.
+Throws when `length` is not a whole number above zero. Use it for redeem codes,
+session ids, and the [`Token`](/reference/token/) secret:
 
 ```luau
 Twill.Token.Configure({ Secret = Random.Id(64) })
@@ -198,16 +200,15 @@ export type Round = {
 
 **Returns**
 
-`Round` - A round, with its `Commitment` ready to publish.
+`Round` - A round with its `Commitment` ready to publish.
 
-Publish the commitment first, draw, then reveal. In that order it proves
-something; in any other order it proves nothing.
+Publish `Commitment` first, draw, then reveal.
 
 ### `Random.Replay`
 
 `[Server]`
 
-Reopens a revealed round so its draws can be taken again.
+Reopens a revealed round so its draws can be reproduced in order.
 
 ```luau
 function Random.Replay(seed: string): Round
@@ -215,15 +216,15 @@ function Random.Replay(seed: string): Round
 
 **Returns**
 
-`Round` - A round that draws exactly what the original drew.
+`Round` - A round reproducing the original stream.
 
-Throws when the seed is not hexadecimal, or not 32 bytes of it.
+Throws when the seed is not 32 bytes of hexadecimal text.
 
 ### `Random.Verify`
 
 `[Server]`
 
-Reports whether a revealed seed is the one a commitment was made to.
+Reports whether a revealed seed matches a published commitment.
 
 ```luau
 function Random.Verify(commitment: string, seed: string): boolean
@@ -231,20 +232,17 @@ function Random.Verify(commitment: string, seed: string): boolean
 
 **Returns**
 
-`boolean` - `true` only when the seed matches the commitment.
+`boolean` - `true` only when the seed hashes to `commitment`.
 
-Anything malformed answers `false` rather than raising, because this reads
-untrusted input: the point is that a player can hand you a seed to check.
-
-The [`verifyroll` command](/reference/admin/#verifyroll) puts this in the admin
-console, so a moderator settles a dispute in front of the player without either
-of them having to trust the other.
+Malformed inputs return `false` instead of throwing, so untrusted input can be
+passed directly. The [`verifyroll` command](/reference/admin/#verifyroll)
+exposes this check in the console.
 
 ### `Round:Int`
 
 `[Server]`
 
-Returns a whole number between the bounds, taken from this round's stream.
+Returns a whole number in `[min, max]` from this round's stream.
 
 ```luau
 function round:Int(min: number, max: number): number
@@ -252,7 +250,7 @@ function round:Int(min: number, max: number): number
 
 **Returns**
 
-`number` - A value between the bounds, both reachable.
+`number` - A uniform integer in `[min, max]`.
 
 Throws on the same bounds `Random.Int` refuses.
 
@@ -260,7 +258,7 @@ Throws on the same bounds `Random.Int` refuses.
 
 `[Server]`
 
-Returns a fraction of one, taken from this round's stream.
+Returns a fraction in `[0, 1)` from this round's stream.
 
 ```luau
 function round:NextNumber(): number
@@ -268,22 +266,17 @@ function round:NextNumber(): number
 
 **Returns**
 
-`number` - A value from zero, up to but never reaching one.
+`number` - A 53-bit fraction from zero up to one.
 
-Named to match the method an ordinary `Random` carries, so anything drawing from
-one draws from a round without knowing which it was handed.
-[`Chance`](/reference/chance/) is what this exists for.
-
-Two words of the stream are taken per call rather than one, giving 53 bits of
-fraction. A round drawing fractions therefore consumes its stream twice as fast
-as one drawing whole numbers, which matters only when replaying an interleaved
-sequence.
+Named to match `Random:NextNumber()` so [`Chance`](/reference/chance/) can
+draw from a round directly. Consumes two 32-bit stream words per call, twice
+the stream usage of `Round:Int`.
 
 ### `Round:Pick`
 
 `[Server]`
 
-Returns one entry of a list, taken from this round's stream.
+Returns one entry from a list using this round's stream.
 
 ```luau
 function round:Pick<T>(list: { T }): T
@@ -291,7 +284,7 @@ function round:Pick<T>(list: { T }): T
 
 **Returns**
 
-`T` - One of them, every entry equally likely.
+`T` - One entry from `list`, each equally likely.
 
 Throws when the list is empty.
 
@@ -299,7 +292,7 @@ Throws when the list is empty.
 
 `[Server]`
 
-Hands back the seed so anyone can check the commitment and replay the draws.
+Returns the seed so anyone can verify the commitment and replay the draws.
 
 ```luau
 function round:Reveal(): string
@@ -307,10 +300,9 @@ function round:Reveal(): string
 
 **Returns**
 
-`string` - The seed as hexadecimal, safe to publish as text.
+`string` - The 32-byte seed encoded as hexadecimal.
 
-Reveal only after the round is over. Revealing it earlier tells everybody what
-is coming, because the stream is fixed by the seed.
+Reveal only after the round ends; the seed fixes the entire stream.
 
 ## Limits
 

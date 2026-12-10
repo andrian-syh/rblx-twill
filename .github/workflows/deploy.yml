@@ -41,6 +41,10 @@ jobs:
         working-directory: site
         run: npm ci
 
+      - name: Check docs
+        working-directory: site
+        run: npm run check:docs
+
       - name: Build
         working-directory: site
         # This repository is served as a project page, so every link and asset

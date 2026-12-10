@@ -3,9 +3,9 @@ title: Adopt Weave in an existing game
 description: Move a game that already runs onto the Weave layout, one feature at a time
 ---
 
-A game that already runs moves to Weave in steps that each leave it playable.
-This guide gives the order. It applies to a place with scripts spread across
-containers, with or without a framework.
+Move a running game onto Weave in steps that keep it playable after each edit.
+Follow these eight steps in order for any place with scripts spread across
+containers.
 
 Do not move everything at once. A rewrite that touches every script cannot be
 tested one part at a time.

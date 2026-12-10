@@ -6,22 +6,17 @@ description: Turning values into the text a player reads
 ```luau
 local Format = require("@game/ReplicatedStorage/Twill").Format
 
-Format.Time(90)              --> "01:30"
-Format.Duration(5400)        --> "1 hour 30 minutes"
-Format.Comma(1234567)        --> "1,234,567"
-Format.Abbreviate(1234567)   --> "1.23M"
-Format.Ordinal(21)           --> "21st"
-Format.Plural(1, "user")     --> "1 user"
+Format.Time(90)             --> "01:30"
+Format.Abbreviate(1234567)  --> "1.23M"
+Format.Comma(1234567)       --> "1,234,567"
 ```
 
 Every function here is pure, none of them yield, and this module depends on
 nothing. It is safe to reach for from anywhere, including a render step.
 
-That last part is deliberate. A formatter that drags a big number library into
-the boot path of a game that never counts that high has cost more than it gave.
-A [`BigNumber`](/reference/bignumber/) has its own `BigNumber.Format`, which
-defers to the suffixes here, so a currency reads the same however large it grows
-and there is only ever one list to keep.
+Keeping `BigNumber` out avoids pulling a big-integer library into the boot path
+of games that never count that high. [`BigNumber.Format`](/reference/bignumber/)
+defers to the suffixes here, so currencies format consistently at any size.
 
 Naming a user is not here either, because that has to ask Roblox for a name it
 does not hold, and nothing else in this file waits for anything.
@@ -51,6 +46,16 @@ number of zero or more.
 minus sign.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Format.Time` | Server, Client | `string` | Writes seconds as a clock string. |
+| `Format.Duration` | Server, Client | `string` | Writes seconds in words. |
+| `Format.Comma` | Server, Client | `string` | Groups digits with commas. |
+| `Format.Digits` | Server, Client | `string` | Shortens a signed digit string with tier suffixes. |
+| `Format.Abbreviate` | Server, Client | `string` | Shortens a number with tier suffixes. |
+| `Format.Ordinal` | Server, Client | `string` | Writes a number as a ranking (`1st`, `2nd`, `3rd`). |
+| `Format.Plural` | Server, Client | `string` | Formats a count and regular English noun. |
 
 ### `Format.Time`
 
@@ -107,32 +112,6 @@ function Format.Comma(value: number): string
 
 Anything after the decimal point is kept as it stands.
 
-### `Format.Abbreviate`
-
-`[Server]` | `[Client]`
-
-Shortens a number to a few digits and a suffix, for counters that must fit a
-fixed space however large they grow.
-
-```luau
-function Format.Abbreviate(value: number, places: number?): string
-```
-
-**Parameters**
-
-| Name | Type | Description |
-| :--- | :--- | :--- |
-| `value` | `number` | The number to shorten. |
-| `places` | `number?` | Digits kept after the point. Two when left out. |
-
-**Returns**
-
-`string` - The shortened number, such as `1.23M`.
-
-Below 1000 a whole number is left alone, so a count of a few does not read as a
-decimal, and a fraction is written to `places`. A fraction that rounds to 1000
-at those places, such as `999.999`, is shown as `1.00K`.
-
 ### `Format.Digits`
 
 `[Server]` | `[Client]`
@@ -168,6 +147,32 @@ Format.Digits("120000000000000000000000")   --> "120.00Sx"
 
 Past the last tier that has a name it falls back to exponent notation rather
 than inventing a suffix.
+
+### `Format.Abbreviate`
+
+`[Server]` | `[Client]`
+
+Shortens a number to a few digits and a suffix, for counters that must fit a
+fixed space however large they grow.
+
+```luau
+function Format.Abbreviate(value: number, places: number?): string
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `value` | `number` | The number to shorten. |
+| `places` | `number?` | Digits kept after the point. Two when left out. |
+
+**Returns**
+
+`string` - The shortened number, such as `1.23M`.
+
+Below 1000 a whole number is left alone, so a count of a few does not read as a
+decimal, and a fraction is written to `places`. A fraction that rounds to 1000
+at those places, such as `999.999`, is shown as `1.00K`.
 
 ### `Format.Ordinal`
 

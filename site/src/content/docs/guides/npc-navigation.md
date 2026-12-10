@@ -1,191 +1,183 @@
 ---
 title: Walk NPCs around the world
-description: Drive one agent, then chase a moving target, then do it for a hundred without the server noticing
+description: Drive one agent, chase a moving target, and scale to crowds without overloading the server
 ---
 
-## One agent
+Use [`Navigation`](/reference/navigation/) on the server when NPCs, guards,
+pets, or non-humanoid models such as drones need to pathfind around obstacles.
+`Navigation` runs all active agents in one loop (ticking ten times per second)
+and bounds concurrent `PathfindingService` requests under a shared budget.
 
-An agent wraps a model. Give it a bag and its cleanup is somebody else's
-problem.
+## Before you start
 
-```luau title="ServerScriptService/Services/GuardService"
-local Twill = require("@game/ServerScriptService/Twill")
+- Read [Write a service](/core-guides/services/) for how server services boot
+  and clean up.
+- Read [Clean up connections and instances](/core-guides/cleanup-and-lifetimes/)
+  for how bags own handles.
+- Keep the [`Navigation`](/reference/navigation/) reference open for all
+  `Options`, `Reason` values, and signals.
 
-local GuardService = {}
+:::caution[Never call GoTo every frame]
+Computing a path every `Heartbeat` queues route requests across every agent
+and slows the server down. Poll moving targets on an interval such as 0.5
+seconds, call `GoTo` only when the target moves past a distance threshold, and
+always pass an owner bag so finished NPCs do not stay in the loop.
+:::
 
-function GuardService.Start()
-	local guard = workspace.Guard
+## Steps
 
-	local agent = Twill.Navigation.new(guard, nil, Twill.Scope.Framework())
+1. **Create an agent for a `Humanoid` model.**
 
-	agent.Arrived:Connect(function()
-		agent:GoTo(pickAPost())
-	end)
+   A model with a `Humanoid` uses `Humanoid:MoveTo` and `Humanoid.Jump`
+   automatically. On the server, `Navigation` also claims network ownership of
+   non-player NPC parts so clients cannot hijack physics.
 
-	agent.Failed:Connect(function(reason)
-		Twill.Log.new("Guard"):Warn(`gave up: {reason}`)
-		agent:GoTo(pickAPost())
-	end)
+   ```luau title="ServerScriptService/Services/GuardService"
+   local Twill = require("@game/ServerScriptService/Twill")
 
-	agent:GoTo(pickAPost())
-end
+   local GuardService = {}
 
-return GuardService
-```
+   function GuardService.Start()
+   	local guard = workspace.Guard
+   	local agent = Twill.Navigation.new(
+   		guard,
+   		nil,
+   		Twill.Scope.Framework()
+   	)
 
-A model with a `Humanoid` needs no configuration at all. The agent uses its
-walking and its jumping.
+   	agent.Arrived:Connect(function(partial)
+   		agent:GoTo(pickAPost())
+   	end)
 
-## Chase something that moves
+   	agent.Failed:Connect(function(reason)
+   		Twill.Log.new("Guard"):Warn(`gave up: {reason}`)
+   		agent:GoTo(pickAPost())
+   	end)
 
-The wrong way is to ask for a route every frame. Working one out is expensive,
-and a target that shifted two studs does not need a new one.
+   	agent:GoTo(pickAPost())
+   end
 
-Ask again when the goal has actually moved:
+   return GuardService
+   ```
 
-```luau
-local REPLAN_DISTANCE = 12
+2. **Chase a moving target without flooding path requests.**
 
-local function chase(agent, target: Model, bag)
-	local asked = nil
+   `GoTo` accepts a `Vector3`, `BasePart`, or `Model` and reads the target's
+   position when the route is computed. For a fast-moving target, check its
+   position every 0.5 seconds with `Loop.Every` and replan only when it leaves a
+   12-stud radius around the last goal.
 
-	Twill.Loop.Every(0.5, function()
-		local at = target:GetPivot().Position
+   ```luau
+   local REPLAN_DISTANCE = 12
 
-		if asked and (at - asked).Magnitude < REPLAN_DISTANCE then
-			return
-		end
+   local function chase(agent, target: Model, bag)
+   	local asked = nil
 
-		asked = at
-		agent:GoTo(at)
-	end, bag)
-end
-```
+   	Twill.Loop.Every(0.5, function()
+   		local at = target:GetPivot().Position
 
-Half a second, not every frame, and only when the target has left the area the
-last route was aimed at. A hundred agents doing this is a hundred cheap distance
-checks and very few routes.
+   		if asked and (at - asked).Magnitude < REPLAN_DISTANCE then
+   			return
+   		end
 
-`GoTo` accepts a `Model` or a `BasePart`, and reads its position at the moment
-the route is worked out. That is enough for a target that strolls. The pattern
-above is for one that runs.
+   		asked = at
+   		agent:GoTo(at)
+   	end, bag)
+   end
+   ```
 
-## Clean up by giving it a bag
+3. **Bind the agent to the bag that owns its lifetime.**
 
-```luau
-function CombatService.OnPlayerReady(player, data, bag)
-	local pet = spawnPet(player)
+   An agent closes its connections, `Path`, and debug markers when its owner bag
+   closes or when its `Model` is destroyed. Pass a player bag for pets, a round
+   bag for match enemies, or
+   [`Scope.Framework()`](/reference/scope/#scopeframework) for permanent NPCs.
 
-	-- Closes when they leave, which takes the agent with it.
-	Twill.Navigation.new(pet, nil, bag)
-end
-```
+   ```luau
+   function CombatService.OnPlayerReady(player, data, bag)
+   	local pet = spawnPet(player)
 
-An agent in a bag is destroyed when the bag closes: its loop entry, its
-connections, its `Path`, and any markers it was showing. There is no teardown to
-write. An agent is also destroyed when its model is destroyed, whether or not it
-has a bag.
+   	-- Destroys the agent automatically when the player leaves.
+   	Twill.Navigation.new(pet, nil, bag)
+   end
+   ```
 
-For an NPC that belongs to a round rather than a player, use the round's own
-bag. For one that lives as long as the server, use
-[`Scope.Framework()`](/reference/scope/#scopeframework).
+4. **Configure custom movement for non-humanoid models.**
 
-## Something that is not a humanoid
+   For vehicles or floating drones without a `Humanoid`, provide a `Move`
+   function in `Options`. `Navigation` calls `Move` on every tick while the
+   agent approaches a waypoint, and checks arrival from horizontal (X/Z)
+   distance.
 
-Supply a `Move`. It is called with a destination, repeatedly, while the agent is
-heading there, so it states where to go rather than starting a journey.
+   ```luau
+   local mover = Instance.new("AlignPosition")
+   mover.Mode = Enum.PositionAlignmentMode.OneAttachment
+   mover.Attachment0 = drone.PrimaryPart.Attachment
+   mover.Parent = drone.PrimaryPart
 
-```luau
-local mover = Instance.new("AlignPosition")
-mover.Mode = Enum.PositionAlignmentMode.OneAttachment
-mover.Attachment0 = drone.PrimaryPart.Attachment
-mover.Parent = drone.PrimaryPart
+   Twill.Navigation.new(drone, {
+   	Agent = { AgentCanJump = false },
+   	Move = function(position)
+   		mover.Position = position
+   	end,
+   }, bag)
+   ```
 
-Twill.Navigation.new(drone, {
-	Agent = { AgentCanJump = false },
-	Move = function(position)
-		mover.Position = position
-	end,
-}, bag)
-```
+5. **Price materials and modifiers with `Agent.Costs`.**
 
-Nothing has to report that a move finished. Arrival is decided from how near the
-model actually is, which is the same test for every kind of agent.
+   Pass `PathfindingService` agent parameters through `Agent`. Use `math.huge`
+   for surfaces an NPC should avoid unless no other route exists.
 
-## Cross ground you would rather avoid
+   ```luau
+   Twill.Navigation.new(npc, {
+   	Agent = {
+   		AgentRadius = 3,
+   		AgentCanClimb = true,
+   		Costs = {
+   			Water = 20,
+   			Lava = math.huge,
+   			SafePath = 0.5,
+   		},
+   	},
+   }, bag)
+   ```
 
-Pathfinding costs are passed straight through. Label the parts, price the
-labels, and routes bend around them.
+6. **Scale crowds and replicate only summary state.**
 
-```luau
-Twill.Navigation.new(npc, {
-	Agent = {
-		AgentRadius = 3,
-		AgentCanClimb = true,
-		Costs = {
-			Water = 20,
-			Lava = math.huge,
-			SafePath = 0.5,
-		},
-	},
-})
-```
+   Read `Navigation.GetStats()` to check `Waiting`, `Working`, and `Listed`.
+   Raise the shared concurrency ceiling with `Navigation.SetBudget` only after
+   widening `REPLAN_DISTANCE` and stopping agents that no player is near (goals
+   past 3000 studs fail immediately with `"too far"`).
 
-`Water` and `Lava` are materials. `SafePath` is whatever you named a
-`PathfindingModifier`. A cost of `math.huge` is avoided unless there is no other
-way at all.
+   ```luau
+   local stats = Twill.Navigation.GetStats()
+   if stats.Waiting > 10 then
+   	Twill.Navigation.SetBudget(8)
+   end
 
-## A hundred of them
+   if (npcAt - nearestPlayer).Magnitude > 250 then
+   	agent:Stop()
+   end
+   ```
 
-Two numbers matter, and both are read rather than guessed.
+   Roblox replicates server-owned model transforms automatically, so publish
+   only high-level status when the UI needs it:
 
-```luau
-local stats = Twill.Navigation.GetStats()
-print(stats.Waiting, stats.Working, stats.Listed)
-```
+   ```luau
+   Twill.Replication.SetFor(player, "Pet", {
+   	State = "following",
+   	Distance = math.floor(distance),
+   })
+   ```
 
-`Waiting` climbing and staying high means agents are asking for routes faster
-than the budget allows. Either raise it:
+## Verify it works
 
-```luau
-Twill.Navigation.SetBudget(8)
-```
-
-or, better, ask for fewer: widen the replan distance, lengthen the interval, and
-stop agents nobody is near.
-
-```luau
--- Whether a far-away NPC should still be walking is a decision about your
--- game, so the module does not make it for you.
-if (npcAt - nearestPlayer).Magnitude > 250 then
-	agent:Stop()
-end
-```
-
-Raising the budget makes the server work harder. Asking for fewer routes makes
-it work less. Reach for the second one first.
-
-## What the client should be told
-
-Nothing, by default. The server walks the model and Roblox replicates the parts.
-
-Where a client needs to know something about the journey rather than the body,
-publish that rather than positions:
-
-```luau
-Twill.Replication.SetFor(player, "Pet", {
-	State = "following",
-	Distance = math.floor(distance),
-})
-```
-
-Sending a state and a number costs a fraction of sending a position every frame,
-and it is the thing the interface actually wanted.
-
-## Next
-
-- [`Navigation`](/reference/navigation/) carries every option and signal.
-- [Spread work across frames](/guides/frame-budget/) is the same problem for work
-  that is not pathfinding.
-- [Clean up connections and instances](/core-guides/cleanup-and-lifetimes/)
-  covers the bags an agent belongs in.
+1. Pass `Visualize = true` in `Navigation.new` options during a Studio playtest
+   to draw waypoint balls inside `Workspace.TwillNavigation` (green steps,
+   yellow jumps, red goal).
+2. Watch the NPC walk to its target and confirm `Arrived` fires when it reaches
+   the red marker.
+3. Run `print(Twill.Navigation.GetStats())` in the server Command Bar and verify
+   `Waiting` stays near `0` and `Listed` drops back to `0` once agents stop or
+   arrive.
+4. Set `Visualize = false` before publishing.

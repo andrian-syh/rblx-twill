@@ -3,56 +3,65 @@ title: Config
 description: Live experience configs read without yielding, with a declared default for every key
 ---
 
-**Server only.** Requiring this from a client fails at the require, naming the
-module. The engine does not offer configs to clients.
-
 ```luau
-local Config = require("@game/ServerScriptService/Twill").Config
+local Config = require("@game/ServerScriptService/Twill/Config")
 
 Config.Configure({ Defaults = { BossHealth = 500, HalloweenLive = false } })
-
 local health = Config.Get("BossHealth")
 ```
 
+**Server only.** Requiring this from a client fails at the require.
+
+Roblox does not expose experience configs to clients.
+
 ## Defaults that always answer
 
-Every key is declared once, with the value it falls back to. A read never yields
-and never fails. It answers from the configs Roblox delivered, or from the
-default while none have arrived.
+Every key is declared once with its fallback value. Reads never yield and
+never fail: they return the delivered config value, or the default while none
+has arrived.
 
-A delivered value is kept only when it is the same type as its default. A config
-published as text for a key whose default is a number reads the default, and the
-mismatch is logged once for each value delivered. A table is compared by
-identity, so a mismatched table value is logged again on every refresh.
+A delivered value is kept only when its type matches its default. A string
+delivered for a numeric key falls back to the default, and the mismatch logs at
+`Warn`. Mismatched table values compare by identity, so they log again on each
+refresh.
 
-A key read before it was declared is an error, so a misspelt key is found at
-once rather than quietly reading nothing. Table values are frozen; copy one
-before changing it.
+Reading an undeclared key throws, catching typos immediately. Returned table
+values are deeply frozen; clone a table before modifying it.
 
 ## Loading and refreshing
 
-Configs load in the background once `Configure` runs. When they cannot be
-loaded, the defaults stand in and loading is tried again, waiting 5 seconds at
-first and doubling up to 60.
+Configs load in the background after `Configure` runs. If loading fails,
+defaults stand in while retries back off from 5 seconds up to 60 seconds.
 
-With `Refresh = "Auto"`, the default, new values are taken as soon as they are
-published. With `Refresh = "Manual"`, they are taken only when `Config.Refresh`
-runs, for a game that changes values only between rounds.
+With `Refresh = "Auto"` (the default), published updates apply as soon as they
+arrive. With `Refresh = "Manual"`, updates apply only when `Config.Refresh()`
+is called.
 
 ## Per-player values
 
-Roblox can target a config at some players. `LoadFor` loads the values for one
-player, and `GetFor` reads them. Until a player's values load, `GetFor` answers
-with the shared ones. `PerPlayer = true` loads them for every player as they
-join.
+Roblox can target config values at specific players. `LoadFor` loads targeted
+values for one player, and `GetFor` reads them, falling back to shared values
+until loaded. Setting `PerPlayer = true` loads targeted values automatically as
+players join.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Config.Configure` | `[Server]` | `()` | Declare defaults and start loading configs |
+| `Config.Get` | `[Server]` | `any` | Read a shared key without yielding |
+| `Config.GetFor` | `[Server]` | `any` | Read a player-targeted or shared key |
+| `Config.LoadFor` | `[Server]` | `boolean` | Load targeted configs for one player |
+| `Config.Observe` | `[Server]` | `Connection` | Run a callback now and on shared changes |
+| `Config.Refresh` | `[Server]` | `()` | Apply queued updates in manual mode |
+| `Config.IsLive` | `[Server]` | `boolean` | Report whether configs have loaded |
+| `Config.Defaults` | `[Server]` | `{ [string]: any }` | Return the frozen table of defaults |
 
 ### `Config.Configure`
 
 `[Server]`
 
-Declares every key and its default, and starts loading. Call it once, during
+Declares every key and its default, and starts loading. Call once during
 `Init`.
 
 ```luau
@@ -63,18 +72,18 @@ function Config.Configure(options: Options)
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `Defaults` | `{ [string]: any }` | Every key, and the value it falls back to. |
-| `Refresh` | `("Auto" \| "Manual")?` | When new values are taken. `"Auto"` when left out. |
-| `PerPlayer` | `boolean?` | Whether to load targeted values for every player. |
+| `Defaults` | `{ [string]: any }` | Every key and the value it falls back to. |
+| `Refresh` | `("Auto" \| "Manual")?` | When new values are taken. `"Auto"` when omitted. |
+| `PerPlayer` | `boolean?` | Whether to load targeted values as players join. |
 
-Throws on a second call, on a client, on a key that is not a non-empty string,
-and on a default of `nil`.
+Throws on a second call, on invalid `Refresh` or `PerPlayer` values, on a key
+that is not a non-empty string, or on a `nil` default.
 
 ### `Config.Get`
 
 `[Server]`
 
-Reads a key's current value. Never yields.
+Reads a key's current value without yielding.
 
 ```luau
 function Config.Get(key: string): any
@@ -82,8 +91,8 @@ function Config.Get(key: string): any
 
 **Returns**
 
-`any` - The delivered value, or the default when there is none of the right
-type.
+`any` - The delivered value, or the default when none of the right type is
+loaded.
 
 Throws on a key `Configure` did not declare.
 
@@ -91,8 +100,8 @@ Throws on a key `Configure` did not declare.
 
 `[Server]`
 
-Reads a key's value for one player, including anything targeted at them. Never
-yields.
+Reads a key's value for one player, including targeted overrides, without
+yielding.
 
 ```luau
 function Config.GetFor(player: Player, key: string): any
@@ -104,7 +113,7 @@ Throws on a key `Configure` did not declare.
 
 `[Server]`
 
-Loads the values targeted at one player, or waits for a load already under way.
+Loads targeted values for one player, or waits for a load already in flight.
 
 ```luau
 function Config.LoadFor(player: Player): boolean
@@ -112,13 +121,14 @@ function Config.LoadFor(player: Player): boolean
 
 **Returns**
 
-`boolean` - `true` when that player's own values are loaded. Yields.
+`boolean` - `true` when that player's targeted values are loaded. Yields.
 
 ### `Config.Observe`
 
 `[Server]`
 
-Calls back with a key's value now, and again whenever the shared value changes.
+Calls back with a key's current value and again whenever the shared value
+changes.
 
 ```luau
 function Config.Observe(key: string, callback: (value: any) -> (), owner: Bag?): any
@@ -126,25 +136,26 @@ function Config.Observe(key: string, callback: (value: any) -> (), owner: Bag?):
 
 **Returns**
 
-`any` - The connection, held by `owner`, or by the framework bag when left out.
+`any` - The connection, held by `owner` or the framework bag when omitted.
 
 ### `Config.Refresh`
 
 `[Server]`
 
-Takes the newest published values now.
+Applies the latest published values now.
 
 ```luau
 function Config.Refresh()
 ```
 
-Only needed with `Refresh = "Manual"`.
+Only needed when `Refresh = "Manual"`.
 
 ### `Config.IsLive`
 
 `[Server]`
 
-Reports whether configs have arrived, rather than defaults standing in.
+Reports whether configs have loaded at least once instead of falling back to
+defaults.
 
 ```luau
 function Config.IsLive(): boolean
@@ -154,7 +165,7 @@ function Config.IsLive(): boolean
 
 `[Server]`
 
-Returns the default of every declared key, frozen.
+Returns the frozen defaults table declared in `Configure`.
 
 ```luau
 function Config.Defaults(): { [string]: any }

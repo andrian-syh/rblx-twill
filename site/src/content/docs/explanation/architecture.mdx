@@ -1,0 +1,266 @@
+---
+title: Framework architecture
+description: How the two halves fit together, what happens during boot, and how a value reaches a client
+---
+
+import TwoHalvesDiagram from '../../../components/diagrams/TwoHalvesDiagram.astro';
+import BootPipelineDiagram from '../../../components/diagrams/BootPipelineDiagram.astro';
+
+## Two modules, one name
+
+Twill installs as two `ModuleScript` roots, one in `ReplicatedStorage` and one
+in `ServerScriptService`.
+
+<TwoHalvesDiagram />
+
+Which module sits where is listed in the
+[module reference](/reference/), and the split follows one rule: a module
+lives in `ServerScriptService.Twill` when what it holds would tell a client how
+to bypass it.
+
+`ServerScriptService.Twill` never replicates. What lives there includes secrets,
+rate thresholds, the metering algorithm, each player's current allowance, and
+every line that touches player data.
+
+Both roots are `ModuleScript` instances rather than folders, so each side has
+one entry point to require. The server module verifies that the shared one is
+present and matches the same release, then hands back the same root table.
+
+## The root table
+
+`ReplicatedStorage.Twill` returns a table carrying `Version`, `Kits`, and a
+metatable. Indexing it for anything else resolves the module by name, checking
+the shared half first and the server half second, then caches the result in the
+table so every later lookup is an ordinary field read.
+
+```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
+Twill.Log          -- ReplicatedStorage.Twill.Log
+Twill.Data         -- ServerScriptService.Twill.Data
+Twill.Kits.Trade   -- ServerScriptService.Twill.Kits.Trade
+```
+
+`ServerScriptService.Twill` hands back this same table, so a module reached
+through either root loads once.
+
+`Kits` resolves the same way per side: the server gets a kit's server half, and
+a client gets its client half. A kit with only a client half resolves to that on
+both sides.
+
+Resolution is lazy, so a game that touches four modules loads four modules.
+
+The lookup is symmetric: both halves and both `Packages` folders are searched.
+A client asking for a server-only module receives an error naming that module
+instead of a `nil` index later.
+
+**The metamethod cannot yield.** That is why
+[`Admin`](/reference/admin/), which must wait for Cmdr's client half to
+replicate, has to be required by path on the client. It is the only module with
+that constraint.
+
+## Modules with two halves
+
+`Net`, `Replication`, `Authorization`, and `Admin` each have a server module of
+the same name. The shared half holds what both sides need. The server half holds
+what only the server may know.
+
+| Module | Shared | Server only |
+| :--- | :--- | :--- |
+| `Net` | Declaration, the wire format, and the transport | Metering, screening, serving |
+| `Replication` | The client view | The publisher and its per-player copies |
+| `Authorization` | Reading a rank | Deciding one, group lookups |
+| `Admin` | The console client | The command gate and registry |
+
+In each case the server part holds rules or state that a client could work
+around if it could read the code.
+
+`ServerHalf` is the shared lookup that finds the server counterpart. On a client
+it returns nothing, making server-only modules unreachable on client machines.
+
+## Boot
+
+`Lifecycle.Start` runs independently on the server and on each client, managing
+each side's own service list.
+
+<BootPipelineDiagram />
+
+1. **Discover.** Every `ModuleScript` that is a direct child of a given folder
+   is required. Nested folders are not searched, so a helper beside a service
+   is not booted as one. A folder found there logs a warning, since nesting
+   looks like organisation while behaving like exclusion.
+2. **Sort.** Services sort by `Priority` ascending, ties broken by name, so
+   boot order stays stable across runs instead of depending on child
+   enumeration order.
+3. **Init.** Runs sequentially for every service. Each service sets up its own
+   state here.
+4. **Start.** Runs after every `Init` finishes, so services can connect, listen,
+   and call each other. Each `Start` runs on its own thread so a yielding
+   service does not stall the rest of the boot.
+
+Two phases exist so no service has to guess whether another is ready.
+
+Boot order decides when a `Start` begins, never the order in which `Start`
+hooks finish. That avoids stalling boot behind one slow service, and requires a
+`Start` hook to ask for what it needs rather than assume another service has
+finished yielding.
+
+### When boot fails
+
+A service marked `Critical` that throws in either phase puts that side into a
+failed state. On the server, everyone present is kicked and everyone arriving
+afterwards is kicked on sight; on the client there is nobody to kick, so boot
+stops there.
+
+Only the first failure is recorded, so a cascade reports the root cause instead
+of whatever fell over last. A failure in `Start` still refuses everybody, doing
+so when the failure happens rather than before players enter.
+
+A non-critical service failure is logged, and boot continues without it.
+
+## The player pipeline
+
+```text
+PlayerAdded
+   ↓
+gate(player, release)          Data.Gate loads the profile
+   ↓
+release(data)                  only the first call counts
+   ↓
+OnPlayerReady(player, data, bag)   every service, in boot order
+```
+
+The gate makes `OnPlayerReady` reliable. Without it, every service would begin
+with its own check for whether player data had arrived.
+
+The `bag` is an open
+[`Scope.Player`](/reference/scope/) bag that closes when the player leaves. A
+gate that throws kicks the player so they rejoin rather than entering without
+their loaded session.
+
+Leaving runs the same service list in reverse:
+
+```text
+PlayerRemoving
+   ↓
+OnPlayerRemoving(player)       every service, in reverse boot order
+   ↓
+the player's bag closes
+```
+
+Reverse order means a service still sees the dependencies it relied on during
+boot, and the bag closes only after every service has finished tearing down.
+That is why `Lifecycle` manages player-bag closing on the server. A player who
+left while held at the gate never reached ready and never triggers
+`OnPlayerRemoving`.
+
+The client runs the same `Lifecycle` without this pipeline, because on a client
+`PlayerAdded` means somebody else joined. A module booted on the client is a
+[controller](/core-guides/controllers/) rather than a service.
+
+## How a value reaches a client
+
+```text
+Data.Get(player).Coins += 100
+   ↓  (Replicate names the field)
+Data rebuilds the player's view on an interval
+   ↓
+Replication.SetFor(player, "Data", view)
+   ↓
+diff against the private copy of what this player last received
+   ↓  (nothing moved? nothing is sent)
+one call per dirty key on the flush interval
+   ↓
+client applies the patch
+   ↓
+Subscribe("Data.Coins", ...) fires
+```
+
+Three design choices shape this flow:
+
+1. **The diff runs against a private copy**, not against the live table. That
+   copy is the memory cost of small messages, held per player per key.
+2. **Rebuilding the view differs from sending.** `Data` republishes its view on
+   every interval, firing `Replication.OnChanged("Data")`, while a network call
+   leaves the server only when the diff is non-empty.
+3. **Clients cannot pull.** There is no request path inside `Replication`.
+   Everything a client holds was pushed by the server, and the client's only
+   outbound packet announces that it is listening.
+
+## How a write reaches an offline or remote player
+
+`Data.Edit` and `Data.Reset` take a user ID rather than a `Player`, choosing
+one of three paths:
+
+```text
+Data.Edit(userId, scope, path, value)
+   ↓
+is the session open on this server?
+   ├── yes ──→ try the change on a copy
+   │             ├── Validate refuses ──→ nothing changes         "refused"
+   │             └── accepted ──→ write to the live profile, save "applied"
+   └── no  ──→ write mail onto the key via Store                  "queued"
+                  ↓
+               whichever server holds the session applies it,
+               or it waits in stored data until they next log in
+```
+
+Nothing writes over a session it does not own, making administrative edits safe
+without knowing which server holds the player. `"queued"` means the mail landed
+on the key, not that it has been applied yet; for a user who never returns, it
+never applies.
+
+## Cross-server traffic
+
+Every `MessagingService` publish, topic subscription, and `MemoryStoreService`
+request goes through
+[`Shared`](/reference/shared/), which counts them against one budget per
+server. Twill's own cross-server traffic uses it too:
+
+- `Store` publishes release requests and listens for them through `Shared`.
+- `Teleport` writes carried data to a memory store through `Shared`, handing
+  the client only a ticket signed by `Token`.
+
+Messaging limits are per server, so `Shared` counts them exactly. The memory
+store quota belongs to the whole experience, and no server can see what others
+spend, so `Shared` tracks this server's estimated share of it.
+
+## Keys and paths
+
+One convention runs through `Replication`, `Data.Edit`, and `Leaderstats`:
+
+```text
+"Data.Stats.Coins"
+ ^key ^path
+```
+
+The first dot separates the key from the path inside it, which is why a key name
+cannot contain a dot. A key called `"Player.Data"` can never match a
+subscription, because the subscription reads it as key `Player`.
+
+`Delta` is the shared module that splits addresses, resolves paths, builds
+patches, and applies them. `Data` reuses it so a path means the same thing in
+an edit as in a subscription.
+
+## Cleanup
+
+`Scope` holds three tables, keyed by player, character, and
+character-while-alive.
+
+Every Twill module that creates a connection registers it in one of those bags,
+or in `Scope.Framework()` when it belongs to the server or client lifetime. A
+bag whose instance is destroyed removes its own entry, so `Scope` never retains
+a dead `Instance`.
+
+## What is bundled and why
+
+| Package | Owns |
+| :--- | :--- |
+| Cmdr | The console, behind `Admin` |
+| AptInt | Arbitrary precision, behind `BigNumber` |
+| Cryptography | Hashing and CSPRNG, behind `Random` and `Token` |
+
+Each bundled package is reached through a Twill wrapper instead of directly,
+because the wrappers supply load-bearing guarantees such as DataStore
+metatable restoration or safe timing. See
+[Bundled packages](/reference/bundled-packages/).

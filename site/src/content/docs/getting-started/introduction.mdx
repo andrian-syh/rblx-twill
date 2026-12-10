@@ -1,0 +1,122 @@
+---
+title: An introduction to Twill
+description: What Twill provides, how its two halves split, and when to use it
+---
+
+import TwoHalvesDiagram from '../../../components/diagrams/TwoHalvesDiagram.astro';
+import BootPipelineDiagram from '../../../components/diagrams/BootPipelineDiagram.astro';
+
+Twill is a modular Luau framework for Roblox. It handles service boot order,
+rate-limited networking, delta state replication, DataStore session locking, and
+scoped cleanup across server and client.
+
+Gameplay systems (character movement, combat, cameras, input) and reactive UI
+bindings are left out on purpose. You keep control of your game loop and bring
+your own UI library or pair [Tree](/reference/tree/) with subscriptions.
+
+## How the two halves fit
+
+Twill installs as two `ModuleScript` instances, both named `Twill`: one in
+`ReplicatedStorage` and one in `ServerScriptService`. Requiring either returns
+the same root table, which loads modules lazily on first access.
+
+Modules that hold rate limits, DataStore writes, purchases, text filtering, or
+signed tokens live only in `ServerScriptService.Twill`. Because
+`ServerScriptService` never replicates, clients cannot read that code. Calling a
+server-only module from a client throws immediately at the require instead of
+returning `nil`.
+
+Four modules (`Net`, `Replication`, `Authorization`, and `Admin`) span both
+sides. Their shared half holds declarations and client views, while their server
+half holds enforcement and state. See the
+[module reference](/reference/) for every module's side.
+
+<TwoHalvesDiagram />
+
+## Boot order and player pipeline
+
+A service is a server `ModuleScript` that returns a table.
+[`Lifecycle`](/reference/lifecycle/) discovers services in a folder, sorts
+them by `Priority` ascending (default `100`, ties broken by name), runs `Init`
+sequentially, then spawns `Start` concurrently.
+
+```luau title="ServerScriptService/Services/ShopService"
+local ShopService = {}
+
+function ShopService.OnPlayerReady(player, data, bag)
+	-- `data` is the live profile table. Changes save automatically.
+	data.Visits += 1
+
+	-- `bag` closes when the player leaves, disconnecting this listener.
+	bag:Connect(player.Chatted, onChatted)
+end
+
+return ShopService
+```
+
+When you wire `Twill.Data.Gate` into `Lifecycle.SetPlayerGate`, joining players
+wait until their profile loads. Services receive `OnPlayerReady` in boot order
+with the live profile and a player cleanup `bag`. When a player leaves,
+`OnPlayerRemoving` runs in reverse boot order before the bag closes.
+
+On the client, `Lifecycle` boots [controllers](/core-guides/controllers/) with
+the same `Init` and `Start` phases, without the player pipeline.
+
+<BootPipelineDiagram />
+
+## When to use Twill vs when not to
+
+| Situation | Recommendation | Reason |
+| --- | --- | --- |
+| Multi-system game with saved progression | Use Twill | `Data` and `Lifecycle` handle session locks, migrations, and boot order |
+| Public game needing safe remotes | Use Twill | `Net.Handle` enforces per-player rate limits and schema checks by default |
+| Studio-only or synced workflow | Use Twill | Internal requires use `@game` paths, with no build step |
+| Small prototype or static obby | Skip Twill | A few plain `Script` instances take less setup |
+| Need built-in combat or reactive UI | Pair with own code | Twill omits gameplay kits and reactive UI bindings |
+| Need only logging, schemas, or formatting | Use single modules | Require `Twill.Log`, `Twill.Schema`, or `Twill.Format` without `Lifecycle` |
+
+## What sets the defaults
+
+**Guarded remotes.** Every remote served through [`Net`](/reference/net/) is
+rate-limited from its first line, and server screening stays off clients.
+
+**Standalone libraries.** Only `Lifecycle` calls your code. Every other module
+is a library you call directly, so you can adopt one module and skip the rest.
+
+**Loud failures.** Critical services that fail during `Init` or `Start` kick
+players instead of running half broken. Failed DataStore loads kick rather than
+overwriting profiles, and [`Filter`](/reference/filter/) returns `nil` if
+filtering fails.
+
+**Owned cleanup.** Every internal connection belongs to a bag.
+[`Scope`](/reference/scope/) manages bags for players, characters, and living
+characters, closing them when the owner ends.
+
+## No toolchain required
+
+Twill bundles every dependency inside the two modules, with no package manager
+and no build step.
+
+### It follows the place, not the folder
+
+Every internal require resolves against the DataModel using `@game`, `./`,
+`../`, and `@self`. No custom alias configuration is needed.
+
+Whether you edit directly in Studio, sync files with Rojo or Argon, or generate
+a place with your own scripts, Twill runs identically as long as `Twill` is in
+`ReplicatedStorage` and `ServerScriptService`. See
+[Bundled packages](/reference/bundled-packages/) for the licences of bundled
+third-party libraries (`AptInt`, `Cmdr`, and `Cryptography`).
+
+## Versioning and stability
+
+`Twill.Version` holds the release string of the installed copy so scripts can
+verify what a place is running at runtime. Breaking changes include a migration
+section in the
+[changelog](https://github.com/andrian-syh/rblx-twill/blob/main/CHANGELOG.md).
+
+## Next
+
+Follow [Installing Twill](/getting-started/installation/) to add both modules,
+read a task recipe in [Guides](/guides/ranks-and-permissions/), or browse the
+[Module reference](/reference/).

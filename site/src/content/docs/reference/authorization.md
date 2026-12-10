@@ -26,15 +26,17 @@ return table.freeze({
 ```
 
 Twill ships no rank names of its own. A game with two levels and a game with
-twelve are both served by a plain table of numbers.
+twelve both use a plain table of numbers.
 
-For the patterns, see [Gate actions by rank](/guides/ranks-and-permissions/).
+For patterns, see [Gate actions by rank](/guides/ranks-and-permissions/).
 
 ## Deciding a rank
 
-The server decides, once, during `Init`.
+The server decides ranks once, during `Init`.
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Authorization.Configure({
 	Default = Ranks.Player,
 	Users = { [123456] = Ranks.Owner },
@@ -45,17 +47,13 @@ Twill.Authorization.Configure({
 })
 ```
 
-`Users` and `Default` answer at once, so a player is never left without a rank
-while a slower answer is worked out. `Resolve` may yield; until it returns, the
-player holds what `Users` or `Default` gave them.
-
-A `Resolve` answering anything but a number leaves the rank as it stands, which
-is how it declines to decide. Once `SetRank` has given a player a rank, a
-`Resolve` still working for them leaves that rank alone.
+`Users` and `Default` answer at once, so a player holds a rank while `Resolve`
+runs. `Resolve` may yield; if it returns anything other than a number, or if
+`SetRank` already ran for that player, the existing rank stays.
 
 ## Reading a rank
 
-The answer travels as a player attribute named `TwillRank`, so reading works the
+The rank travels as a player attribute named `TwillRank`, so reading works the
 same on both sides without a remote.
 
 ```luau
@@ -65,12 +63,26 @@ end
 ```
 
 A client can read that attribute but cannot write it. Hiding a button by rank is
-therefore safe. Trusting a client's claim about its own rank is not.
+safe; trusting a client's claim about its own rank is not.
 
-Every decision that matters is made on the server, which is what
-[`MinimumRank`](/reference/net/#minimumrank) on `Net.Handle` is for.
+Server actions must check rank on the server, such as through
+[`MinimumRank`](/reference/net/#minimumrank) on `Net.Handle`. On a client,
+`Configure`, `SetRank`, `GetUserRank`, `GetGroupStanding`, and `InGroup` throw
+as server only, and the `Users` table never reaches clients.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Authorization.GetRank` | `[Server]` \| `[Client]` | `number` | Read a player's rank |
+| `Authorization.AtLeast` | `[Server]` \| `[Client]` | `boolean` | Check whether rank meets a minimum |
+| `Authorization.OnChanged` | `[Server]` \| `[Client]` | `RBXScriptSignal` | Watch rank attribute changes |
+| `Authorization.Attribute` | `[Server]` \| `[Client]` | `string` | Attribute name (`"TwillRank"`) |
+| `Authorization.Configure` | `[Server]` | `()` | Configure default, named users, and resolver |
+| `Authorization.SetRank` | `[Server]` | `()` | Override rank for the session |
+| `Authorization.GetUserRank` | `[Server]` | `number?` | Look up rank from `Users` by user id |
+| `Authorization.GetGroupStanding` | `[Server]` | `GroupStanding?` | Read cached group roles for a player |
+| `Authorization.InGroup` | `[Server]` | `boolean` | Check group membership and minimum role rank |
 
 ### `Authorization.GetRank`
 
@@ -86,8 +98,8 @@ function Authorization.GetRank(player: Player): number
 
 `number` - Their rank, or zero when none has been decided.
 
-A player whose rank has not been decided yet reads as zero, so a check made too
-early refuses rather than admits.
+A player whose rank has not been decided yet reads as zero, so an early check
+refuses rather than admits.
 
 ### `Authorization.AtLeast`
 
@@ -103,8 +115,7 @@ function Authorization.AtLeast(player: Player, rank: number): boolean
 
 `boolean` - `true` when they reach it.
 
-The same comparison, spelled once. Reading this on a client is for what a player
-is shown, never for what they are allowed to do.
+Reading this on a client controls UI visibility only, never authority.
 
 ### `Authorization.OnChanged`
 
@@ -120,8 +131,8 @@ function Authorization.OnChanged(player: Player): RBXScriptSignal
 
 `RBXScriptSignal` - Fires on every change, carrying nothing.
 
-This is the attribute's own changed signal. Draw once for the rank already held,
-then follow this: a rank decided before you connected never fires.
+This is the attribute's own changed signal. Read the current rank first, then
+connect, because a rank decided earlier never fires this signal.
 
 ### `Authorization.Attribute`
 
@@ -133,8 +144,7 @@ The attribute name a rank is published under.
 Authorization.Attribute   --> "TwillRank"
 ```
 
-For code that binds to the attribute directly, such as a UI that follows it
-without going through this module.
+Useful when binding UI directly to the attribute without calling `GetRank`.
 
 ### `Authorization.Configure`
 
@@ -160,15 +170,11 @@ export type Config = {
 | `Users` | `{ [number]: number }?` | Ranks by user id, answered without waiting. |
 | `Resolve` | `((player: Player) -> number?)?` | Decides what a table cannot. May yield. |
 
-Call once, during the first boot phase, before anything can act on a rank.
-Throws on a second call, rather than letting who is privileged change while the
-server runs.
+Call once during `Init` before anything checks ranks. Throws on a second call.
 
-Players already on the server when this runs are decided too, so configuring is
-not something a player can arrive ahead of.
-
-A `Resolve` that throws is reported at `Error` and leaves the player on the rank
-they already hold. One that returns after the player has gone changes nothing.
+Players already on the server when `Configure` runs are resolved too. A
+`Resolve` that throws logs at `Error` and leaves the player's current rank; one
+that returns after the player leaves does nothing.
 
 ### `Authorization.SetRank`
 
@@ -182,13 +188,13 @@ function Authorization.SetRank(player: Player, rank: number)
 
 Throws when the rank is not a number.
 
-Nothing is remembered: they rejoin at whatever the usual decision gives them. To
-make a promotion permanent, write it to [`Data`](/reference/data/) and read it
-back in `Resolve`.
+The override is not saved: the player rejoins at whatever `Configure` resolves.
+To persist promotions, write to [`Data`](/reference/data/) and read it back in
+`Resolve`.
 
-The [`rank` command](/reference/admin/#rank) reaches this from the console,
-under guards this function does not impose on its own. Calling `SetRank` in your
-own code has no such guards, so do not route a player's request into it.
+The [`rank` command](/reference/admin/#rank) calls this with rank-hierarchy
+guards that `SetRank` itself does not enforce. Never route untrusted player
+requests directly into `SetRank`.
 
 ### `Authorization.GetUserRank`
 
@@ -205,8 +211,8 @@ function Authorization.GetUserRank(userId: number): number?
 
 `number?` - The named rank, or `nil` when `Users` does not name that user.
 
-Throws when the id is not a number. A rank that only `Resolve` decides, such as
-one read from a group, needs the player and is unknown while they are away.
+Throws when `userId` is not a number. A rank decided only by `Resolve` is
+unknown while the user is away.
 
 ### `Authorization.GetGroupStanding`
 
@@ -229,17 +235,15 @@ export type GroupStanding = {
 `GroupStanding?` - Their membership, or `nil` when the lookup failed. Yields on
 the first call per player and group.
 
-Throws when the group id is not a number.
+Throws when `groupId` is not a number.
 
-Remembered for the rest of their session, because group lookups spend the
-server's web quota, and dropped through [`Scope.Player`](/reference/scope/). A
-failed lookup is not remembered, so it is retried rather than treated as an
-answer of no, and is reported at `Warn`.
+Results are cached for the session and released through
+[`Scope.Player`](/reference/scope/). A failed lookup is not cached and logs at
+`Warn`.
 
-`nil` means unknown, not that they are outside the group. Standing that changes
-while they are playing is not picked up; they see it on rejoining. Where a group
-outage should not silently demote your moderators, check for `nil` explicitly
-rather than treating it as a refusal.
+`nil` means unknown, not that the player is outside the group. Role changes
+while in-game apply on rejoin. Check for `nil` explicitly if a group outage
+should not demote staff.
 
 ### `Authorization.InGroup`
 
@@ -263,12 +267,4 @@ function Authorization.InGroup(player: Player, groupId: number, minimumRank: num
 
 `boolean` - `true` when they belong, at that rank or above. Yields.
 
-A lookup that failed reads as not a member, so this cannot let somebody in on
-the strength of an answer nobody received. This is the question `Resolve` is
-usually asked.
-
-## Server only
-
-`Configure`, `SetRank`, `GetGroupStanding`, and `InGroup` exist on a client but
-throw when called, naming themselves as server only. The list of who holds which
-rank never reaches a player.
+A failed lookup returns `false`, so an outage never grants access.

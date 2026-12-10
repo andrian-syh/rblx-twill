@@ -100,8 +100,8 @@ in `Modules` or `Shared`.
 | Public definitions | `Shared/<Feature>Catalog` | `Shared/ShopCatalog` |
 
 Name a private module after the decision it hides: `Pricing`, `DropTable`,
-`Matchmaking`. A module named `Utils`, `Helpers`, or `Manager` hides no decision,
-so nothing says what belongs in it.
+`Matchmaking`. Names like `Utils`, `Helpers`, or `Manager` hide no decision, so
+nothing says what belongs in them.
 
 A name uses letters, digits, and `_`. No script is named `init`, and no two
 siblings differ by letter case alone.

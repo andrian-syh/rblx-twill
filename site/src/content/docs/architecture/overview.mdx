@@ -1,0 +1,132 @@
+---
+title: Weave
+description: The project architecture for games on Twill, and for games on anything else
+---
+
+import WeaveLayersDiagram from '../../../components/diagrams/WeaveLayersDiagram.astro';
+
+Weave is a code layout for a Roblox experience. It fixes where code lives and
+which code may depend on which, leaving genre, gameplay, and library choice to
+you.
+
+Twill recommends Weave, though neither needs the other. Twill runs in any
+layout, and Weave works on another foundation. See
+[Use Weave without Twill](/architecture/without-twill/).
+
+## What it decides
+
+| Weave decides | Weave leaves to you |
+| :--- | :--- |
+| One entry point per side | What the game is |
+| Which container holds which code | Which libraries it uses |
+| Which code may require which | How a feature works inside |
+| Who may write each piece of saved state | How the interface is drawn |
+| What a remote may carry | Whether you sync files to disk |
+
+Twelve numbered [rules](/architecture/rules/) record these decisions. Each rule
+keeps its number permanently, so a code review can cite `"breaks R4"` and
+mean one thing.
+
+## The three properties it protects
+
+**The server decides.** A client can read every replicated script and send any
+argument at any rate. Weave keeps decisions and secrets on the server, and lets
+a remote carry a request and nothing else.
+
+**One owner per piece of state.** Each saved field has one writer module. Every
+other module calls that owner, so rules on that field live in one function.
+
+**A feature is added as files.** Features register by existing in a boot
+folder. Adding a feature edits no file owned by another feature, preventing
+merge conflicts between developers.
+
+## Five layers
+
+Code depends downward only. Nothing in a layer requires a layer above it.
+
+<WeaveLayersDiagram />
+
+| Layer | Holds | May depend on |
+| :--- | :--- | :--- |
+| L0 Platform | Engine services and classes | Nothing |
+| L1 Foundation | `Twill` or another framework, and third-party packages | L0 |
+| L2 Shared kernel | `ReplicatedStorage/Shared` | L0, L1 |
+| L3 Features | Entries in `Services` and `Controllers`, and their private code in `Modules` | L0 to L2, and the entry of another feature on the same side |
+| L4 Composition roots | The `Main` script and the `Client` local script | Everything |
+
+The world, interfaces, and assets are data. Code finds them through tags and
+attributes, never through a path written into a script.
+
+## A feature spans containers
+
+Containers on Roblox control who reads the code, so Weave splits one feature
+across containers under one shared name. Server code placed in a replicated
+container ships to every player, so server and client parts live apart.
+
+| Part | Location | Required |
+| :--- | :--- | :--- |
+| Server entry | `ServerScriptService/Services/ShopService` | Yes |
+| Server private code | `ServerScriptService/Modules/Shop` | When the entry needs it |
+| Client entry | `ReplicatedStorage/Client/Controllers/ShopController` | When the feature has a client part |
+| Client private code | `ReplicatedStorage/Client/Modules/Shop` | When the entry needs it |
+| Remote declarations | `ReplicatedStorage/Shared/Remotes/Shop` | When a client asks for something |
+| Public definitions | `ReplicatedStorage/Shared/ShopCatalog` | When the feature has content |
+
+Search the Explorer for `Shop` to list the whole feature. The full tree is in
+the [folder map](/architecture/folder-map/).
+
+## What crosses the network
+
+| Direction | Channel | Carries |
+| :--- | :--- | :--- |
+| Client to server | A remote declared in `Shared/Remotes` | What the player wants: "buy Sword" |
+| Server to one client | Replicated state | The saved fields that player may see |
+| Server to every client | Replicated state, or a one-way event | Shared state and cosmetic effects |
+
+A client never sends a result, and the server never waits for a client answer.
+Remote declarations list everything a client can ask of the server, making them
+the place to audit the attack surface.
+
+## What it costs
+
+Weave trades four costs for the properties above:
+
+- One feature spans up to six locations. The shared name keeps parts findable,
+  though opening several folders remains.
+- Entries fetch each other by name with `Lifecycle.Get`. A name is untyped, so
+  each reference needs a manual type annotation. See
+  [R5](/architecture/rules/#r5-entries-never-require-each-other).
+- Boot folders are flat. Sixty features mean sixty entries sorted by name in one
+  folder.
+- The [check](/architecture/check-a-project/) scans script text for known
+  patterns. Human review catches semantic issues the script misses.
+
+## Team size
+
+The rules stay the same regardless of team size. One developer needs only the
+map and the rules; a shared team benefits from running the check before commits
+and assigning one owner per feature.
+
+## Sync tools
+
+The layout works with Rojo, Argon, Azul, Script Sync, and Studio alone. Every
+script you edit is a `ModuleScript` inside a `Folder` with no child scripts,
+which every tool writes identically to disk. See
+[Use Weave with a sync tool](/architecture/sync-tools/).
+
+## Set up a project
+
+Create the folders yourself instead of downloading a template, keeping the place
+free of unused code.
+
+1. [Install Twill](/getting-started/installation/).
+2. Follow the [quick start](/getting-started/quick-start/) to create `Main`,
+   `Services`, `Client/Controllers`, and `Client`.
+3. Add the remaining folders from the
+   [folder map](/architecture/folder-map/):
+   `Shared`, `Shared/Remotes`, `Client/Modules`, `ServerScriptService/Modules`,
+   and both `Assets` folders.
+4. Add the [project README](/architecture/project-readme/).
+5. Run the [check](/architecture/check-a-project/) and confirm zero findings.
+
+Continue to [Add a feature](/architecture/add-a-feature/).

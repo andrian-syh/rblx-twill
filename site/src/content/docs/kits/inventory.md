@@ -10,34 +10,30 @@ Inventory.Configure({ Items = { Wood = {}, Sword = { Unique = true } } })
 local added, reason = Inventory.Add(player, "Wood", 5)
 ```
 
-Inventory is a kit: a part of Twill for one kind of game feature rather than
-for every game. It ships inside Twill and loads only when you name it. It needs
-`Data` configured, and keeps what each player holds in their saved data.
-
-## Where it lives
-
-| Half | Holds |
-| :--- | :--- |
-| `ReplicatedStorage.Twill.Kits.Inventory` | The client's reads of its own holdings. |
-| `ServerScriptService.Twill.Kits.Inventory` | Every change, with `Holdings` inside it. |
-
-The kit declares no remotes. A client asks through a remote of your own, your
-handler decides whether the player may, and then calls the kit. Nothing a client
-sends reaches an item without passing through your code.
+Inventory ships inside Twill and loads only when required. It requires
+[`Data`](/reference/data/) configured and keeps each player's holdings in their
+saved data.
 
 ## Items and containers
 
-The catalogue says what exists. What a player holds is kept apart from it, in
-their data.
+| Half | Holds |
+| :--- | :--- |
+| `ReplicatedStorage.Twill.Kits.Inventory` | Client reads of its own holdings. |
+| `ServerScriptService.Twill.Kits.Inventory` | All mutations, with `Holdings` inside it. |
+
+The kit declares no remotes. A client asks through a remote of your own, and
+your server handler decides before calling the kit.
+
+The catalogue defines what exists, separate from what a player holds.
 
 | Sort of item | Held as | Addressed by |
 | :--- | :--- | :--- |
 | Counted | One count per item, such as 40 `Wood`. | The item's name. |
-| One of a kind (`Unique = true`) | One entry each, with its own id and its own data. | The id the kit gave it. |
+| One of a kind (`Unique = true`) | One entry each, with its own id and data. | The id the kit gave it. |
 
-A container is a named place a player keeps items, such as `Bag`, `Bank` or
-`Equipped`. Each has its own capacity and may choose what it takes. Equipping is
-a move into the container that is worn, so an item is in one place at a time.
+A container is a named slot group such as `Bag`, `Bank`, or `Equipped`. Each has
+its own capacity and filter, and equipping moves an item into the worn container
+so an item stays in one place at a time.
 
 ```luau
 Inventory.Configure({
@@ -59,15 +55,13 @@ Inventory.Configure({
 })
 ```
 
-A container's capacity counts entries: one for each counted item it holds,
-whatever the count, and one for each one-of-a-kind item.
+A container's capacity counts entries: one for each counted item regardless of
+count, and one for each one-of-a-kind item.
 
 ## Changes are whole or refused
 
-Every change checks all of itself against the player's live data before it
-makes any of it. A change that cannot be made in full returns `false` and a
-reason, and the data is left as it was. Nothing is trimmed to fit, and nothing
-raises.
+Every change checks itself against live data before writing. A change that
+cannot finish in full returns `false` and a reason, leaving data untouched.
 
 | Asked for | Result |
 | :--- | :--- |
@@ -78,9 +72,8 @@ raises.
 | An item the catalogue does not name | Refused. |
 | A container that does not take the item | Refused. |
 
-No call yields. To make two changes together, such as taking materials and
-granting what they craft, make both inside
-[`Data.Transact`](/reference/data/#datatransact):
+No call yields. Run paired changes, such as taking materials and granting a
+crafted item, inside [`Data.Transact`](/reference/data/#datatransact):
 
 ```luau
 local crafted, reason = Data.Transact(player, function()
@@ -89,9 +82,9 @@ local crafted, reason = Data.Transact(player, function()
 end)
 ```
 
-## What is saved
+## Saved data and trading
 
-Holdings are kept in the player's data under `Inventory`:
+Holdings live under `Inventory` in the player's data:
 
 ```luau
 data.Inventory = {
@@ -102,7 +95,8 @@ data.Inventory = {
 }
 ```
 
-To show a player their own holdings, list the field under `Replicate`:
+List `Inventory` under `Replicate` to send holdings to the player's client, and
+pass `Inventory.Check` as `Validate`:
 
 ```luau
 Data.Configure({
@@ -113,17 +107,14 @@ Data.Configure({
 })
 ```
 
-An item the catalogue no longer names stays in the data untouched. It cannot be
-added or moved, and a one-of-a-kind item can still be removed by its id.
-Lowering a capacity removes nothing: the container takes no further entries
-until it is back under its capacity.
-
-## Trading items
+An item removed from the catalogue stays in saved data untouched; it cannot be
+added or moved, though a one-of-a-kind item can still be removed by id. Lowering
+a capacity removes nothing and blocks further additions until the count drops
+below capacity.
 
 `Inventory.Stacks` and `Inventory.Uniques` describe a container to the
-[Trade kit](/kits/trade/). A trade made through them keeps to capacity, to each
-item's `Limit`, and to `Tradeable`, and a one-of-a-kind item keeps its id and
-its data as it changes hands.
+[Trade kit](/kits/trade/). Trades made through them honour capacity, `Limit`,
+and `Tradeable`, and one-of-a-kind items keep their id and data.
 
 ```luau
 Trade.Configure({
@@ -137,58 +128,80 @@ Trade.Configure({
 ## The client
 
 ```luau
-local Inventory = require(ReplicatedStorage.Twill).Kits.Inventory
+local Inventory = require("@game/ReplicatedStorage/Twill").Kits.Inventory
 
 Inventory.Observe(function(contents)
 	render(contents)
 end, bag, "Bag")
 ```
 
-The client half reads the copy that arrives with the player's replicated data.
-It changes nothing.
+The client half reads the copy arriving with the player's replicated data and
+changes nothing.
 
 ## API
+
+| Member | Side | Returns | Purpose |
+| :--- | :--- | :--- | :--- |
+| `Inventory.Configure` | `[Server]` | nothing | Sets up item definitions and containers. |
+| `Inventory.Add` | `[Server]` | `(boolean, string?, { string }?)` | Gives counted or one-of-a-kind items. |
+| `Inventory.Remove` | `[Server]` | `(boolean, string?)` | Takes counted or one-of-a-kind items. |
+| `Inventory.Move` | `[Server]` | `(boolean, string?)` | Moves items between containers. |
+| `Inventory.SetData` | `[Server]` | `(boolean, string?)` | Replaces a unique item's data. |
+| `Inventory.Count` | `[Server]` | `number` | Counts an item in one or all containers. |
+| `Inventory.Has` | `[Server]` | `boolean` | Checks if a player holds enough. |
+| `Inventory.Find` | `[Server]` | `(Item?, string?)` | Finds a unique item by id. |
+| `Inventory.Get` | `[Server]` | `Contents?` | Returns a container's live contents. |
+| `Inventory.Definition` | `[Server]` | `Definition?` | Returns an item's catalogue definition. |
+| `Inventory.Check` | `[Server]` | `(boolean, string?)` | Validates saved holdings structure. |
+| `Inventory.Stacks` | `[Server]` | `Kind` | Describes counted items to Trade. |
+| `Inventory.Uniques` | `[Server]` | `Kind` | Describes unique items to Trade. |
+| `Inventory.OnChanged` | `[Server]` | `Signal` | Fires when a change stays. |
+| `Inventory.Get` | `[Client]` | `any` | Reads replicated holdings. |
+| `Inventory.Count` | `[Client]` | `number` | Counts replicated holdings. |
+| `Inventory.Observe` | `[Client]` | `any` | Subscribes to replicated holdings changes. |
 
 ### `Inventory.Configure`
 
 `[Server]`
 
-Sets up the catalogue and the containers. Call it once, after `Data.Configure`.
+Sets up the catalogue and containers once after `Data.Configure`.
 
 ```luau
 function Inventory.Configure(config: Config)
 ```
 
-| Field | Type | Default | Meaning |
-| :--- | :--- | :--- | :--- |
-| `Items` | `{ [string]: Definition }` | Required | What exists, by name. |
-| `Containers` | `{ [string]: Container }?` | `{ Bag = {} }` | The containers each player has. |
-| `Default` | `string?` | The only container | The container a call means when it names none. Required with more than one. |
+**Parameters**
 
-A `Definition` takes these fields, and may carry any others of your own:
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `config.Items` | `{ [string]: Definition }` | Required. Item definitions keyed by name. |
+| `config.Containers` | `{ [string]: Container }?` | Containers each player holds. Defaults to `{ Bag = {} }`. |
+| `config.Default` | `string?` | Container used when omitted. Required with more than one container. |
 
-| Field | Type | Default | Meaning |
-| :--- | :--- | :--- | :--- |
-| `Unique` | `boolean?` | `false` | Each one is held on its own, with an id and data. |
-| `Limit` | `number?` | None | The most one player may hold, across every container. |
-| `Tradeable` | `boolean?` | `true` | Whether the trade kinds cover it. |
-
-A `Container` takes:
+A `Definition` accepts these fields plus custom metadata:
 
 | Field | Type | Default | Meaning |
 | :--- | :--- | :--- | :--- |
-| `Capacity` | `number?` | None | The most entries it holds. |
-| `Accepts` | `((id: string, definition: Definition) -> boolean)?` | None | Returns `true` for an item it takes. A function that raises takes nothing. |
+| `Unique` | `boolean?` | `false` | Held individually with an id and data. |
+| `Limit` | `number?` | none | Maximum count one player may hold across all containers. |
+| `Tradeable` | `boolean?` | `true` | Whether trade kinds include this item. |
 
-Throws on a second call, before `Data` is configured, and on a config that does
-not fit the tables above. Nothing is changed by a config that throws. The
-definitions are copied and frozen.
+A `Container` accepts:
+
+| Field | Type | Default | Meaning |
+| :--- | :--- | :--- | :--- |
+| `Capacity` | `number?` | none | Maximum number of entries held. |
+| `Accepts` | `((id: string, definition: Definition) -> boolean)?` | none | Filter returning `true` for accepted items. |
+
+Throws on a second call, before `Data` is configured, or on an invalid config.
+Definitions and containers are copied and frozen; an `Accepts` that raises takes
+nothing.
 
 ### `Inventory.Add`
 
 `[Server]`
 
-Gives a player a count of an item, or one-of-a-kind items.
+Gives a player a count of an item, or new one-of-a-kind items.
 
 ```luau
 function Inventory.Add(player: Player, id: string, amount: number?, options: Options?): (boolean, string?, { string }?)
@@ -199,23 +212,23 @@ function Inventory.Add(player: Player, id: string, amount: number?, options: Opt
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `player` | `Player` | Who receives it. |
-| `id` | `string` | The item, as the catalogue names it. |
-| `amount` | `number?` | How many. 1 when left out. |
-| `options` | `Options?` | `Container` to add to, and `Data` for each one-of-a-kind item made. |
+| `id` | `string` | The item, as named in the catalogue. |
+| `amount` | `number?` | How many. `1` when left out. |
+| `options` | `Options?` | `Container` to add to, and `Data` for each unique item made. |
 
 **Returns**
 
 `boolean` - `true` when all of it was given. `string?` - why it was not.
 `{ string }?` - the id of each one-of-a-kind item made.
 
-Each one-of-a-kind item gets its own copy of `Data`. Data on a counted item is
-refused.
+Each one-of-a-kind item gets its own copy of `Data`. Passing `Data` for a
+counted item is refused.
 
 ### `Inventory.Remove`
 
 `[Server]`
 
-Takes a count of an item, or one item by its id, away from a player.
+Takes a count of an item, or one unique item by id, from a player.
 
 ```luau
 function Inventory.Remove(player: Player, key: string, amount: number?, container: string?): (boolean, string?)
@@ -226,8 +239,8 @@ function Inventory.Remove(player: Player, key: string, amount: number?, containe
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `player` | `Player` | Who loses it. |
-| `key` | `string` | A counted item's name, or a one-of-a-kind item's id. |
-| `amount` | `number?` | How many. 1 when left out. |
+| `key` | `string` | A counted item's name, or a unique item's id. |
+| `amount` | `number?` | How many. `1` when left out. |
 | `container` | `string?` | Where to take it from. |
 
 **Returns**
@@ -235,14 +248,13 @@ function Inventory.Remove(player: Player, key: string, amount: number?, containe
 `boolean` - `true` when it was taken. `string?` - why it was not.
 
 With no `container`, a counted item is taken from the default container, and a
-one-of-a-kind item from wherever it is.
+one-of-a-kind item from whichever container holds it.
 
 ### `Inventory.Move`
 
 `[Server]`
 
-Moves a count of an item, or one item by its id, into another container of the
-same player.
+Moves a count of an item, or one unique item by id, to another container.
 
 ```luau
 function Inventory.Move(player: Player, key: string, to: string, amount: number?, from: string?): (boolean, string?)
@@ -253,34 +265,42 @@ function Inventory.Move(player: Player, key: string, to: string, amount: number?
 | Name | Type | Description |
 | :--- | :--- | :--- |
 | `player` | `Player` | Whose items move. |
-| `key` | `string` | A counted item's name, or a one-of-a-kind item's id. |
-| `to` | `string` | The container they go to. |
-| `amount` | `number?` | How many. 1 when left out. |
-| `from` | `string?` | Where they are. Found as for `Remove` when left out. |
+| `key` | `string` | A counted item's name, or a unique item's id. |
+| `to` | `string` | Destination container. |
+| `amount` | `number?` | How many. `1` when left out. |
+| `from` | `string?` | Source container. Found as for `Remove` when left out. |
 
 **Returns**
 
 `boolean` - `true` when they moved. `string?` - why they did not.
 
-What the player holds in total does not change. A one-of-a-kind item keeps its
-id and its data.
+The player's total count does not change. A one-of-a-kind item keeps its id and
+data.
 
 ### `Inventory.SetData`
 
 `[Server]`
 
-Replaces what a one-of-a-kind item carries.
+Replaces the data table carried by a one-of-a-kind item.
 
 ```luau
 function Inventory.SetData(player: Player, uid: string, itemData: { [string]: any }?): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who holds the item. |
+| `uid` | `string` | The unique item's id. |
+| `itemData` | `{ [string]: any }?` | New data table, or `nil` to clear it. |
+
 **Returns**
 
 `boolean` - `true` when it was replaced. `string?` - why it was not.
 
-The item keeps a copy. Data that could not be saved, or that passes the size
-limit, is refused and the item's data stays as it was.
+The item keeps a copy. Unstorable values or JSON payloads past the size limit
+are refused and leave existing data untouched.
 
 ### `Inventory.Count`
 
@@ -292,35 +312,63 @@ Counts how much of an item a player holds.
 function Inventory.Count(player: Player, id: string, container: string?): number
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who to count for. |
+| `id` | `string` | The item, as named in the catalogue. |
+| `container` | `string?` | Container to check, or all containers when omitted. |
+
 **Returns**
 
-`number` - how many, in one container or in all of them when `container` is left
-out. 0 while their data is not loaded.
+`number` - Count held, or `0` while data is not loaded.
 
 ### `Inventory.Has`
 
 `[Server]`
 
-Reports whether a player holds enough of an item, across every container.
+Reports whether a player holds at least `amount` of an item across containers.
 
 ```luau
 function Inventory.Has(player: Player, id: string, amount: number?): boolean
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who to check. |
+| `id` | `string` | The item, as named in the catalogue. |
+| `amount` | `number?` | Minimum required. `1` when left out. |
+
+**Returns**
+
+`boolean` - `true` when held count meets or exceeds `amount`.
+
 ### `Inventory.Find`
 
 `[Server]`
 
-Finds a one-of-a-kind item by its id, whichever container holds it.
+Finds a one-of-a-kind item by its id across all containers.
 
 ```luau
 function Inventory.Find(player: Player, uid: string): (Item?, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Who to search. |
+| `uid` | `string` | The unique item's id. |
+
 **Returns**
 
-`Item?` - the live item, with `Id` and `Data`. Read it; change it through
-`SetData`. `string?` - the container holding it.
+`Item?` - The live item with `Id` and `Data`, or `nil`. `string?` - the
+container holding it.
+
+Read the returned item; mutate it only through `SetData`.
 
 ### `Inventory.Get`
 
@@ -332,35 +380,60 @@ Returns what one of a player's containers holds.
 function Inventory.Get(player: Player, container: string?): Contents?
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `player` | `Player` | Whose container to read. |
+| `container` | `string?` | Container name, or the default container when omitted. |
+
 **Returns**
 
-`Contents?` - the live table, with `Stacks` and `Items`, or `nil` while their
-data is not loaded. Read it; change it through the kit.
+`Contents?` - The live table with `Stacks` and `Items`, or `nil` while data is
+not loaded.
+
+Read the returned table; mutate it only through the kit.
 
 ### `Inventory.Definition`
 
 `[Server]`
 
-Returns what the catalogue says of an item.
+Returns the catalogue definition for an item.
 
 ```luau
 function Inventory.Definition(id: string): Definition?
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `id` | `string` | The item's name. |
+
+**Returns**
+
+`Definition?` - The frozen definition, or `nil` if not in the catalogue.
+
 ### `Inventory.Check`
 
 `[Server]`
 
-Reports whether saved holdings are well formed.
+Reports whether saved holdings match the kit's structure.
 
 ```luau
 function Inventory.Check(data: { [string]: any }): (boolean, string?)
 ```
 
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `data` | `{ [string]: any }` | The player data table to validate. |
+
 **Returns**
 
-`boolean` - `true` when every count is a whole number above zero, every item is
-shaped as one, and no id is held twice. `string?` - the first thing wrong.
+`boolean` - `true` when every count is a positive whole number, every unique
+item is well formed, and no id repeats. `string?` - the first fault.
 
 Pass it as `Validate` to `Data.Configure`, or call it from your own check.
 
@@ -374,20 +447,40 @@ Describes a container's counted items to the Trade kit.
 function Inventory.Stacks(container: string?): Kind
 ```
 
-Throws before `Configure`, and for a container that was not configured.
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `container` | `string?` | Container to trade from and into. Default when omitted. |
+
+**Returns**
+
+`Kind` - A kind table for `Trade.Configure`.
+
+Throws before `Configure`, and for an unconfigured container.
 
 ### `Inventory.Uniques`
 
 `[Server]`
 
-Describes a container's one-of-a-kind items to the Trade kit. The other player
-in a trade is shown each offered item's `Id` and `Data`.
+Describes a container's one-of-a-kind items to the Trade kit.
 
 ```luau
 function Inventory.Uniques(container: string?): Kind
 ```
 
-Throws before `Configure`, and for a container that was not configured.
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `container` | `string?` | Container to trade from and into. Default when omitted. |
+
+**Returns**
+
+`Kind` - A kind table for `Trade.Configure`.
+
+The other player in a trade sees each offered item's `Id` and `Data`. Throws
+before `Configure`, and for an unconfigured container.
 
 ### `Inventory.OnChanged`
 
@@ -401,16 +494,15 @@ Inventory.OnChanged: Signal<(player: Player, change: Change) -> ()>
 
 | Field | Meaning |
 | :--- | :--- |
-| `Action` | `added`, `removed`, `moved` or `changed`. |
+| `Action` | `added`, `removed`, `moved`, or `changed`. |
 | `Key` | The item's name, or a one-of-a-kind item's id. |
 | `Amount` | How many. |
 | `Container` | Where it was added, removed from, or moved from. |
 | `To` | Where it was moved to. |
 | `Made` | The ids of one-of-a-kind items an add made. |
 
-A change made inside `Data.Transact` is announced once the transaction is kept,
-and never when it is undone. A trade made through the kinds announces nothing;
-listen to `Trade.OnCompleted` for those.
+Changes inside `Data.Transact` fire once the transaction commits, never when
+undone. Trades through `Stacks` or `Uniques` fire `Trade.OnCompleted` instead.
 
 ### Client calls
 

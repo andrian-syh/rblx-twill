@@ -4,28 +4,26 @@ description: The Roblox player list, filled from replicated state
 ---
 
 ```luau
-Twill.Leaderstats.Bind({
+local Leaderstats = require("@game/ServerScriptService/Twill/Leaderstats")
+Leaderstats.Bind({
 	{ Name = "Coins", Key = "Data", Path = "Stats.Coins" },
-	{ Name = "Wave",  Key = "Wave" },
+	{ Name = "Wave", Key = "Wave" },
 })
 ```
 
-Server only.
+**Server only.** Requiring this from a client fails at the require.
 
 Each entry watches one replicated key and writes what it finds into a value
-object in a `leaderstats` folder under the player.
+object in a `leaderstats` folder under the player. The same write that reaches
+clients updates the player list, and a shared key updates it for everyone at
+once. The folder lives on the player, so it leaves when they do.
 
-Nothing else has to be called. The same write that reaches the client updates
-the player list, and a shared key updates it for everyone at once. The folder
-lives on the player, so it leaves when they do.
-
-For the trade-offs, see [Show stats in the player list](/guides/leaderstats/).
+For trade-offs, see [Show stats in the player list](/guides/leaderstats/).
 
 ## Value objects
 
-The value object is chosen from the value itself, and replaced if the value
-later needs a different one, so a stat that outgrows its holder keeps showing
-rather than silently stopping.
+The value object is chosen from the value itself and replaced if the value
+later needs a different type, so a stat that outgrows its holder keeps showing.
 
 | Value | Object |
 | :--- | :--- |
@@ -35,20 +33,19 @@ rather than silently stopping.
 | Boolean | `BoolValue` |
 | [`BigNumber`](/reference/bignumber/) | `StringValue`, formatted |
 
-A value that cannot be shown at all leaves the stat as it was, rather than
-clearing it.
+A value that cannot be mapped to one of these leaves the stat unchanged rather
+than clearing it.
 
-The player list sorts `IntValue` and `NumberValue` only. Text is shown but never
-sorted, so a big number reads correctly and ranks nowhere. Where ranking matters
-more than exactness, store a clamped plain number alongside the big one and bind
-that.
+The Roblox player list sorts `IntValue` and `NumberValue` only. Strings never
+sort, so a formatted big number displays without ranking. When ranking matters,
+store a clamped plain number alongside the big number and bind that.
 
-## Bind keys that change at human pace
+## Update frequency
 
-A key written every frame writes the player list every frame, and every client
-pays for it. The player list is replicated to everyone.
+A key written every frame updates the player list every frame, and the player
+list replicates to every client.
 
-For a value that changes continuously, either throttle the key with
+For values that change continuously, throttle the key with
 [`SetThrottle`](/reference/replication/#replicationsetthrottle) or bind a
 separate, coarser key.
 
@@ -58,7 +55,7 @@ separate, coarser key.
 
 `[Server]`
 
-Binds stats to published keys and fills the list in for everyone already here.
+Binds stats to published keys and fills the list for players already present.
 
 ```luau
 function Leaderstats.Bind(newEntries: { Entry })
@@ -75,17 +72,17 @@ export type Entry = {
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `Name` | `string` | The column heading, and the name of the value object. Not empty. |
-| `Key` | `string` | The [`Replication`](/reference/replication/) key to watch. Not empty. |
-| `Path` | `string?` | A path inside that key. Left out to watch the whole key. |
-| `Places` | `number?` | Decimal places, for a value shortened into text. |
+| `Name` | `string` | Column heading and value object name. Non-empty. |
+| `Key` | `string` | The [`Replication`](/reference/replication/) key to watch. Non-empty. |
+| `Path` | `string?` | Dotted path inside that key. Omit to watch the whole key. |
+| `Places` | `number?` | Decimal places for a formatted [`BigNumber`](/reference/bignumber/). |
 
-Throws on a malformed list, naming the field that failed, and on a stat name
-that is already bound.
+Throws on a malformed entry list, naming the field that failed, or on a stat
+name that is already bound.
 
-Binding adds rather than replaces. Calling this again keeps what was bound
-before and appends to it, so a system can register its own stat without knowing
-what else exists. Binding ten stats to one key costs one listener, not ten.
+Binding appends to earlier bindings so each system can register its own stats
+independently. Binding multiple stats to one key creates one listener on that
+key.
 
 ### `Leaderstats.Refresh`
 
@@ -97,8 +94,4 @@ Writes every bound stat onto a player.
 function Leaderstats.Refresh(player: Player)
 ```
 
-Throws when given anything but a `Player`.
-
-Rarely needed, since bound stats follow their keys on their own and every
-joining player is written to. It exists for state that moved without the keys
-noticing.
+Throws when given anything other than a `Player`.

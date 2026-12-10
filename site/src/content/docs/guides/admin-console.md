@@ -3,18 +3,18 @@ title: Add an admin console
 description: Open Cmdr behind a rank gate, and add commands of your own
 ---
 
-An in-game console is the fastest way to inspect and repair a live game, and the
-fastest way to lose one. Cmdr supplies the console; what it deliberately does
-not supply is the decision about who may open it. That decision is yours, and
-getting it wrong hands your game to whoever notices.
+Use [`Admin`](/reference/admin/) to give moderators and developers an in-game
+Cmdr console behind a server-enforced rank gate. Left unconfigured, Cmdr has no
+built-in permission gate. Twill refuses every command until `Admin.Configure`
+runs, and the server verifies every caller's rank again after the client check.
 
-Twill owns that gate so it cannot be forgotten. The console refuses everybody
-until you have said who may use it, and it refuses again on the server after the
-client has already said yes.
+Prerequisites: [`Lifecycle`](/reference/lifecycle/) for boot ordering and
+[`Authorization`](/reference/authorization/) for player ranks.
 
 ## Two requires
 
-The console needs one require on each side. Neither does the other's job.
+The console needs one require on the server and one on the client. Neither side
+replaces the other.
 
 ```luau title="ServerScriptService/Main"
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -22,84 +22,78 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Twill = require("@game/ServerScriptService/Twill")
 local Ranks = require(ReplicatedStorage.Shared.Ranks)
 
--- Moves Cmdr's client half into ReplicatedStorage, and opens the gate.
+-- Moves Cmdr's client half into ReplicatedStorage and opens the gate.
 Twill.Admin.Configure({
 	MinimumRank = Ranks.Moderator,
 })
 ```
 
+:::caution[Require the path directly on the client]
+Accessing `Twill.Admin` through the root table on a client fails with
+`attempt to yield across metamethod/C-call boundary`. The module waits for
+Cmdr's client half to replicate, and the lazy accessor on `Twill` cannot yield.
+Require `@game/ReplicatedStorage/Twill/Admin` first; once loaded, `Twill.Admin`
+works normally.
+:::
+
 ```luau title="ReplicatedStorage/Client/Controllers/AdminController"
--- Installs the GUI and binds F2. Requiring is the whole job.
+-- Installs the GUI and binds F2. Requiring the module completes client setup.
 require("@game/ReplicatedStorage/Twill/Admin")
 ```
 
-:::caution[Require the path directly on the client]
-`Twill.Admin` reached through the root table on a client fails with
-`attempt to yield across metamethod/C-call boundary`. The module waits for
-Cmdr's client half to replicate, and the lazy accessor on the root table is not
-allowed to wait.
-
-Once it is loaded, `Twill.Admin` works normally.
-:::
-
-If F2 does nothing, one of the two requires is missing. That is the cause almost
-every time.
+If `F2` does nothing in Play Solo, check that both requires ran.
 
 ## Set who may run what
 
+`MinimumRank` has no default, so leaving it out raises an error. Any command
+not listed in `Commands` uses `MinimumRank`.
+
+:::danger[Until `Configure` runs, everything is refused]
+Before `Admin.Configure` runs, callers receive `Admin commands are closed`. Set
+`MinimumRank` explicitly during `Init` so only intended ranks gain access.
+:::
+
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Admin.Configure({
-	-- The floor for opening the console at all.
+	-- Floor for opening and running commands.
 	MinimumRank = Ranks.Moderator,
 
-	-- Per-command overrides, above or below that floor.
+	-- Per-command overrides, above or below MinimumRank.
 	Commands = {
 		ban = Ranks.Admin,
 		announce = Ranks.Moderator,
 		playerdata = Ranks.Owner,
 	},
 
-	-- true for all of Cmdr's built-ins, false for none, or a list.
+	-- true for all Cmdr built-ins, false for none, or a list of names.
 	DefaultCommands = { "kick", "teleport", "respawn" },
 })
 ```
 
 `DefaultCommands = true` registers every Cmdr built-in, including `ban`,
-`unban` and `exit`. A command not named in `Commands` needs `MinimumRank`.
+`unban`, and `exit`.
 
-`MinimumRank` has no default on purpose. A permission gate that guesses is a
-gate that eventually guesses wrong, in the direction nobody notices until it
-matters.
+## What the gate checks first
 
-:::danger[Until `Configure` runs, everything is refused]
-Callers are told `Admin commands are closed`. Forgetting to configure closes the
-console rather than opening it, which is the only safe direction for this
-particular mistake.
-:::
+Three checks run before Cmdr parses a command line:
 
-## What the gate already does for you
+- **Rank.** Anyone below the lowest rank of any configured command is refused.
+- **Rate.** Submissions are metered per player to block floods.
+- **Length.** Input longer than 8000 characters is rejected.
 
-Three things happen before a command line is even parsed, and none of them are
-yours to write:
+This order protects web quota. Cmdr validates arguments before running a
+command, and its built-in player argument types look up usernames through
+Roblox. Screening rank and rate first stops unprivileged callers from burning
+web quota on commands that would fail later.
 
-- **Rank.** Anyone below the lowest rank any command requires is turned away.
-- **Rate.** Submissions are metered per player, so the console cannot be used to
-  hammer the server.
-- **Length.** Absurdly long input is rejected outright.
-
-That ordering matters more than it looks. Cmdr validates arguments before
-running a command, and validation is allowed to reach outward: the built-in
-player types resolve usernames through Roblox. Left as Cmdr ships it, any player
-at all could spend the server's web quota by submitting command lines that were
-always going to be refused.
-
-Every command that does run is logged with who ran it, so a privileged action
-always leaves a trace naming somebody.
+Every executed command logs who ran it and the raw command text.
 
 ## Add your own command
 
-Cmdr's own format applies. A command is a definition, optionally paired with a
-server-side implementation that never leaves the server.
+A command is a definition module optionally paired with a `Server` module that
+never replicates to clients.
 
 ```luau title="ServerScriptService/AdminCommands/givecoins"
 return {
@@ -118,115 +112,102 @@ return {
 local Twill = require("@game/ServerScriptService/Twill")
 
 return function(context, target, amount)
-	-- "main" is the scope name for the primary profile. A branch is named by
-	-- its own name. This reaches the player wherever they are, and returns
-	-- what actually happened rather than a boolean.
+	-- "main" targets the primary profile; branches use their own names.
 	local outcome = Twill.Data.Edit(target.UserId, "main", "Coins", amount)
 
 	return `{outcome}: {target.Name}`
 end
 ```
 
-Register the container once, during `Init`:
+Register the command folder once during `Init`. Register custom argument types
+with `Twill.Admin.RegisterTypes` before registering commands that use them.
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Admin.Register(script.Parent.AdminCommands)
 ```
 
-Custom argument types go through `Twill.Admin.RegisterTypes`, and must be
-registered before the commands that use them.
-
-The definition replicates to clients so the console can autocomplete it. The
-`Server` half never does. Keeping the implementation in the paired file is what
-keeps your privileged logic off every player's machine.
+The definition replicates so clients get autocomplete; the `Server` module
+stays in `ServerScriptService`.
 
 ## Built-in Twill commands
 
-Twill adds nine commands on top of Cmdr's own, and all of them respect the rank
-gate. Some act on players; the rest report on the framework. What you will not
-find is a gameplay kit: no `fly`, no `speed`, no `godmode`. Those depend on your
-own character rules, so they stay yours.
-
-Set `TwillCommands` in `Configure` to choose which of them this game gets. A
-command left out is never registered, and never reaches a client at all.
+Twill includes nine built-in commands that respect the rank gate. Set
+`TwillCommands` in `Configure` to choose which ones register; omitted commands
+never replicate to clients.
 
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Admin.Configure({
 	MinimumRank = Ranks.Moderator,
 	TwillCommands = { "twill", "loglevel" },
 })
 ```
 
-**`moderation`** kicks, bans, and unbans, in this place or across the whole
-experience. Roblox keeps the ban record itself, so nothing is stored here to
-fall out of step. What Twill adds is the part the platform will not do for you:
-refusing to let a moderator remove themselves or anyone present who ranks as
-high as they do, and reporting exactly who was acted on. Lifting a ban answers
-to the same check as applying one.
+**`moderation`** kicks, bans, and unbans in the current place or across the
+experience using Roblox's ban API. It blocks moderators from removing themselves
+or anyone at or above their own rank. Lifting a ban uses the same rank check.
 
 **`playerdata`** reads and writes through
-[`Data.Edit`](/reference/data/#writing-to-anybody), so it reaches players who
-are not on this server. A write aimed elsewhere reports back as queued rather
-than applied, because that is the truth. Reading prints aligned rows, or an
-indented JSON block once there are more than forty values to show.
+[`Data.Edit`](/reference/data/#remote-edits-and-replication),
+reaching offline players or players on other servers. Remote writes report back
+as queued. Reads print aligned rows, or indented JSON past forty values.
 
-**`twill`** reports what this server is running: the services that booted and in
-what order, every declared remote and whether anything serves it, the network
-traffic since the count began, whether player data is configured, and what
-replication is holding and sending. It changes nothing, and `twill all` is the
-whole picture on one screen. `twill traffic` shows bytes and average kbps each
-way, every refusal by reason, and the five remotes that carried the most.
+**`twill`** prints runtime diagnostics: booted services and their order,
+declared remotes and handlers, network traffic, data status, and replication
+state. `twill all` prints every section; `twill traffic` prints byte totals,
+average kbps, refusals by reason, and the top five remotes.
 
-**`loglevel`** reads or sets the [log level](/reference/log/) on this server.
-Turning `Debug` on in a live server used to mean republishing the place. Note
-that a level above `Info` also silences the record of who ran what, so give this
-one a rank you would trust with the audit trail.
+**`loglevel`** reads or sets the server [log level](/reference/log/). Raising
+the level above `Info` silences command audit logs, so restrict this command to
+a rank you trust with the audit trail.
 
-**`repl`** reads [replicated state](/reference/replication/) and paces it:
-`repl get <key>`, `repl getfor <user> <key>`, and `freeze`, `unfreeze`, and
-`throttle` for a key that is sending more than anybody needs.
+**`repl`** inspects [replicated state](/reference/replication/) with `repl get`
+and `repl getfor`, and runs `freeze`, `unfreeze`, or `throttle` on noisy keys.
 
-**`rank`** reads a player's rank or overrides it for their session here. It
-refuses to change your own rank, to touch anyone at your rank or above, or to
-grant a rank at or above your own, so the most a moderator can create is
-somebody strictly below themselves.
+**`rank`** reads or overrides a player's rank for the current session. It
+refuses to change your own rank, modify anyone at or above your rank, or grant
+a rank at or above your own.
 
-**`pass`** asks the platform whether a player owns a pass, and `pass forget`
-clears what was remembered when ownership changed somewhere this server could
-not see.
+**`pass`** checks whether a player owns a game pass, and `pass forget` clears
+cached ownership. The `pass` command loads `Monetization` lazily only when
+invoked, so configuring `Admin` with Twill's commands no longer overrides a
+custom `MarketplaceService.ProcessReceipt` handler. Keep `"pass"` out of
+`TwillCommands` if your game sets `ProcessReceipt` itself and an admin could run
+`pass`.
 
-**`saveall`** asks every open data session here to write now, without waiting for
-any of them. Use it before something risky; shutdown already flushes on its own.
+**`saveall`** requests an immediate save for every open data session on the
+server without waiting for confirmation.
 
-**`verifyroll`** checks a revealed seed against the commitment a
-[round](/reference/random/) published. This is the one to reach for when a
-player says the game cheated them, because the answer does not depend on
-trusting you.
+**`verifyroll`** checks a revealed seed against a published
+[round](/reference/random/) commitment.
 
-`moderation` uses its own duration type, so `7d` is seven days and `1h30m` is
-ninety minutes. Anything it does not recognise is refused rather than guessed.
-
-Cmdr's own built-in `duration` type resolves units by fuzzy match, which can
-read `7d` as seven seconds. If you write a command that takes one, check which
-type you declared.
+`moderation` uses Twill's `moderationDuration` type (`7d` for seven days,
+`1h30m` for ninety minutes) and rejects unrecognised units instead of fuzzy
+matching. Cmdr's built-in `duration` type uses fuzzy matching and can read `7d`
+as seven seconds, so check which type custom commands declare.
 
 ## Run a command as the server
 
+`Admin.Run` executes a command with no player executor and bypasses rank checks.
+Use it for server-side automation.
+
+:::danger[Never route player input into `Run`]
+`Admin.Run` skips the rank, rate, and length checks. Any text from a player must
+go through the console remote.
+:::
+
 ```luau
+local Twill = require("@game/ServerScriptService/Twill")
+
 Twill.Admin.Run("announce Round starting")
 ```
 
-This answers to no rank, because there is no player to rank. Use it for
-scheduled upkeep so automation and people share one set of commands.
-
-:::danger[Never route player input into `Run`]
-It is the one path with nothing standing in front of it. Text that came from a
-player must go through the console, where the gate is.
-:::
-
 ## Change the activation key
 
-On the client:
+On the client, call `SetActivationKeys` on `Admin.Cmdr`:
 
 ```luau
 local Admin = require("@game/ReplicatedStorage/Twill/Admin")
@@ -234,17 +215,20 @@ local Admin = require("@game/ReplicatedStorage/Twill/Admin")
 Admin.Cmdr:SetActivationKeys({ Enum.KeyCode.F4 })
 ```
 
-`Admin.Cmdr` is Cmdr itself on each side, so anything Cmdr offers is reachable
-there. The bundled Cmdr is v1.13.0: call registry methods through
-`Admin.Cmdr.Registry`, such as `Admin.Cmdr.Registry:RegisterHook`. Calling them
-on the Cmdr object directly still works but logs a deprecation warning.
+`Admin.Cmdr` exposes Cmdr v1.13.0 on both sides. Register hooks through
+`Admin.Cmdr.Registry:RegisterHook` to avoid deprecation warnings.
 
 ## Client checks are a courtesy
 
-Each command's required rank reaches the client through
-[`Replication`](/reference/replication/), so the console can refuse early and
-say why instead of leaving someone waiting on a round trip.
+Required command ranks replicate via [`Replication`](/reference/replication/) so
+the client console refuses unauthorised commands immediately. The server still
+enforces the rank check again before running any command.
 
-The server runs the same check again before anything happens. A command with a
-server half is never decided anywhere else, and a client answering yes changes
-nothing.
+## Verify it works
+
+1. Join Play Solo with a rank at or above `MinimumRank` and press `F2` (or your
+   custom activation key).
+2. Run a configured command such as `twill all` or `givecoins` and confirm the
+   expected output appears and the server log records who ran it.
+3. Lower your rank below `MinimumRank` via `Authorization.SetRank` and confirm
+   the console refuses further commands on both client and server.
