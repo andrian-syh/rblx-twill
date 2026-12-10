@@ -66,6 +66,7 @@ longer each time.
 | :--- | :--- |
 | An ordinary save | Answers `false`. The data stays held and goes with the next save. |
 | The last write of `EndSession` | Answers `false`, keeps the key held, and tries again every `LoadRepeat` seconds until it lands or another server takes the key. |
+| The last write while the server closes, or during `CloseAsync` | Keeps trying until the key is given up or the patience runs out. When the server closes, the log names how many keys were still held. |
 | A write whose outcome is unknown | Writes again. A change sent with `MessageAsync` is recognised and not added twice. |
 | The caller is stopped while waiting | The call still finishes and frees the key. |
 
@@ -271,6 +272,33 @@ function Store:RemoveAsync(key: string): boolean
 `boolean` - Whether it was forgotten. Yields.
 
 Ends any handle this server holds on the key first, so nothing writes it back.
+
+### `Store:CloseAsync`
+
+`[Server]`
+
+Ends every session this store holds on this server, and waits until each key
+is given up or the patience runs out.
+
+```luau
+function Store:CloseAsync(patience: number?): number
+```
+
+**Parameters**
+
+| Name | Type | Description |
+| :--- | :--- | :--- |
+| `patience` | `number?` | Seconds to wait at most. 25 when left out. |
+
+**Returns**
+
+`number` - How many keys were still held when the waiting ended. Yields.
+
+A last write that fails is tried again every `LoadRepeat` seconds while the
+patience lasts. Sessions other stores hold are left alone, and the store keeps
+taking new keys afterwards.
+
+Throws when the patience is not a number of seconds above zero.
 
 ### `Store.Reach`
 

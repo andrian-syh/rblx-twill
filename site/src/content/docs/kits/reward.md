@@ -136,10 +136,14 @@ Offline = {
 | A last sighting later than the server's clock | 0. The sighting is not moved back. |
 
 Collect it as soon as the player's data is ready, before time spent playing
-counts as time away. After a collection the kit stamps the player's last
-sighting every 60 seconds and when they leave, so a server that crashes pays at
-most that much play as time away. A grant that is refused keeps the window, and
-the next call pays it.
+counts as time away. From the first call in a session, collected or not, the
+kit stamps the player's last sighting every 60 seconds and when they leave, so
+a server that crashes pays at most that much play as time away. A grant that is
+refused keeps the window, and the next call in the same session pays it.
+
+Call `Reward.Offline` in every place a player can join. A session in a place
+that never calls it is not stamped, so its play counts as time away on the
+next collection.
 
 `Wallet.Add` refuses an amount of 0, so return `true` for an absence too short
 to earn anything.

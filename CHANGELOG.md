@@ -14,6 +14,33 @@ Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `Store:CloseAsync(patience?)` ends every session a store holds on this
+  server and waits until each key is given up, answering how many were still
+  held.
+
+### Fixed
+
+- A server that closed while storage failed gave up on a key as soon as its
+  last write failed, without trying again in the time left or logging that the
+  key was still held. Closing now keeps trying until each key is given up or
+  the 25 seconds run out, and logs how many were still held.
+
+- Configuring `Admin` with Twill's own commands took over
+  `MarketplaceService.ProcessReceipt`, because registering the `pass` command
+  loaded `Monetization`. A game that answered receipts itself stopped granting
+  purchases. The `pass` command now loads `Monetization` only when it runs.
+- A webhook report longer than 1900 characters could be cut inside a
+  character, and the report was lost behind a script error of its own. A
+  report is now cut between characters, and a report that cannot be encoded
+  is logged as a failed post.
+- `Reward.Offline` began stamping a player's last sighting only after a kept
+  collection. When `Offline.Grant` refused, the whole session of play counted
+  as time away on the next join. The stamp now starts at the first call in a
+  session, collected or not, and a retry in that session still counts from the
+  sighting before it began.
+
 ## [2.3.0] - 2026-11-08
 
 This release fixes the findings of a full code and documentation audit: a
