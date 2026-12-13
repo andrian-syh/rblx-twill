@@ -14,6 +14,11 @@ Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-12-13
+
+Twill 2.3.1 keeps trying a failed final write while a server closes, leaves
+`ProcessReceipt` to a game that owns it, and fixes two smaller defects.
+
 ### Added
 
 - `Store:CloseAsync(patience?)` ends every session a store holds on this
@@ -26,7 +31,6 @@ Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
   last write failed, without trying again in the time left or logging that the
   key was still held. Closing now keeps trying until each key is given up or
   the 25 seconds run out, and logs how many were still held.
-
 - Configuring `Admin` with Twill's own commands took over
   `MarketplaceService.ProcessReceipt`, because registering the `pass` command
   loaded `Monetization`. A game that answered receipts itself stopped granting
@@ -1312,7 +1316,8 @@ First release.
 - An automated test suite that runs on every playtest in Studio and never in
   production.
 
-[Unreleased]: https://github.com/andrian-syh/rblx-twill/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/andrian-syh/rblx-twill/compare/v2.3.1...HEAD
+[2.3.1]: https://github.com/andrian-syh/rblx-twill/compare/v2.3.0...v2.3.1
 [2.3.0]: https://github.com/andrian-syh/rblx-twill/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/andrian-syh/rblx-twill/compare/v2.1.2...v2.2.0
 [2.1.2]: https://github.com/andrian-syh/rblx-twill/compare/v2.1.1...v2.1.2

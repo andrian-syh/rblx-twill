@@ -60,7 +60,7 @@ for a Weave rule.
 
 	Fill these in for your project, and update them when they change.
 	  Architecture   Weave 1.0.0
-	  Foundation     Twill 2.3.0
+	  Foundation     Twill 2.3.1
 	  Owner          (who decides on a change to these rules)
 	  Reviewed       (the date these rules were last read against the code)
 

@@ -28,6 +28,16 @@ export interface Release {
 
 export const releases: Release[] = [
 	{
+		version: 'v2.3.1',
+		title: 'Final writes retried while a server closes',
+		date: 'December 13, 2026',
+		tagline: 'Twill keeps trying a failed final write while a server closes, leaves ProcessReceipt to a game that owns it, and counts time away from the right sighting.',
+		summary:
+			'A key whose last write fails is tried again until it is given up or 25 seconds run out, and Store:CloseAsync does the same for one store. The Admin pass command no longer takes over ProcessReceipt, a refused Reward.Offline no longer counts play as time away, and long webhook reports are cut between characters. No code needs changes.',
+		slug: '/news/v2-3-1/',
+		icon: 'file',
+	},
+	{
 		version: 'v2.3.0',
 		title: 'Purchases paid once and moderation across servers',
 		date: 'November 8, 2026',

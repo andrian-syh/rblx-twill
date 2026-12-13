@@ -1,0 +1,79 @@
+---
+title: "v2.3.1 — Final writes retried while a server closes"
+description: "Released December 13, 2026. Twill keeps trying a failed final write while a server closes, leaves ProcessReceipt to a game that owns it, and counts time away from the right sighting"
+template: splash
+---
+
+import NewsBackLink from '../../../components/NewsBackLink.astro';
+import NewsPagination from '../../../components/NewsPagination.astro';
+
+<div class="news-article-container">
+
+<NewsBackLink />
+
+<header class="news-article-header">
+	<div class="news-article-badges">
+		<span class="news-badge-version">v2.3.1</span>
+		<span class="news-badge-date">December 13, 2026</span>
+	</div>
+	<p class="news-article-lead">
+		Twill keeps trying a failed final write while a server closes, leaves ProcessReceipt to a game that owns it, and counts time away from the right sighting.
+	</p>
+</header>
+
+## Before upgrading
+
+Replace both `Twill` modules with the ones from the release. Code that worked
+on v2.3.0 needs no changes.
+
+A game that uses `Reward.Offline` should call it in every place a player can
+join. The first call in a session starts the stamp that time away is counted
+from.
+
+## Final writes are retried while a server closes
+
+A server that closed while storage failed gave up on a key as soon as its last
+write failed. It did not try again in the time left, and it did not log that
+the key was still held. Closing now keeps trying until each key is given up or
+25 seconds run out, and logs how many were still held.
+
+`Store:CloseAsync` ends every session of one store in the same way, and returns
+how many keys were still held:
+
+```luau
+local held = store:CloseAsync(10)
+```
+
+See [`Store:CloseAsync`](/reference/store/#storecloseasync).
+
+## Admin leaves ProcessReceipt alone
+
+Configuring `Admin` with Twill's own commands loaded `Monetization`, which took
+over `MarketplaceService.ProcessReceipt`. A game that answered receipts itself
+stopped granting purchases. The `pass` command now loads `Monetization` only
+when it runs.
+
+In a game that answers receipts itself, running `pass` still loads
+`Monetization`. See [Monetization](/reference/monetization/).
+
+## Time away after a refused collection
+
+`Reward.Offline` stamped a player's last sighting only after a collection was
+kept. When `Offline.Grant` refused, the whole session of play counted as time
+away on the next join. The stamp now starts at the first call in a session,
+collected or not. See [Reward](/kits/reward/).
+
+## Long webhook reports
+
+A webhook report longer than 1900 characters could be cut inside a character,
+and the report was lost behind a script error. A report is now cut between
+characters. A report that cannot be encoded is logged as a failed post.
+
+## Full changelog
+
+Every change in this release is listed in the
+[changelog](https://github.com/andrian-syh/rblx-twill/blob/main/CHANGELOG.md#231---2026-12-13).
+
+<NewsPagination />
+
+</div>
